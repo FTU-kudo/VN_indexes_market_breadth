@@ -174,8 +174,8 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
   const getOverlayValue = (k: OverlayKey): string | null => {
     if (activeIdx < 0) return null;
     if (k === "bb") {
-      const u = overlays.bb.up[activeIdx], l = overlays.bb.lo[activeIdx];
-      return u !== null && l !== null ? `${fmt(u)} / ${fmt(l)}` : null;
+      const u = overlays.bb.up[activeIdx], m = overlays.bb.mid[activeIdx], l = overlays.bb.lo[activeIdx];
+      return u !== null && m !== null && l !== null ? `${fmt(u)} / ${fmt(m)} / ${fmt(l)}` : null;
     }
     if (k === "ichimoku") {
       const t = overlays.ichimoku.tenkan[activeIdx], kj = overlays.ichimoku.kijun[activeIdx];
