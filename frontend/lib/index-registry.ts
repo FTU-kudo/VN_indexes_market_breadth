@@ -10,7 +10,7 @@ export type IndexRegistryEntry = IndexMeta & {
   latestDate: string | null;
 };
 
-export const PRIORITY_INDEX_ORDER = ["VNINDEX", "VN30"] as const;
+export const PRIORITY_INDEX_ORDER = ["VNINDEX", "VN30", "HNXINDEX", "HNX30", "UPCOMINDEX"] as const;
 
 export function sortIndexesForDisplay<T extends { symbol: string }>(indexes: T[]): T[] {
   return [...indexes].sort((a, b) => {
