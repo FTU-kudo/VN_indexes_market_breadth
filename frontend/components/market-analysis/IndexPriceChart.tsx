@@ -39,7 +39,7 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
     ema9: false, ema12: false, ema20: false, ema26: false, ema50: false,
     bb: false, ichimoku: false, psar: false, supertrend: false,
   });
-  const [hover, setHover] = useState<{ date: string; o: number; h: number; l: number; c: number; v: number } | null>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const toggle = (k: OverlayKey) => setActive((prev) => ({ ...prev, [k]: !prev[k] }));
 
@@ -149,11 +149,9 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
     const byDate = new Map<string, number>();
     data.dates.forEach((d, i) => byDate.set(d, i));
     chart.subscribeCrosshairMove((param) => {
-      if (!param.time) { setHover(null); return; }
+      if (!param.time) { setHoverIdx(null); return; }
       const idx = byDate.get(String(param.time));
-      if (idx !== undefined) {
-        setHover({ date: data.dates[idx], o: data.o[idx], h: data.h[idx], l: data.l[idx], c: data.c[idx], v: data.v[idx] });
-      }
+      setHoverIdx(idx !== undefined ? idx : null);
     });
 
     const onResize = () => {
@@ -170,8 +168,23 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
     if (chartRef.current) applyRange(chartRef.current, range);
   }, [range]);
 
-  const lastIdx = data.c.length - 1;
-  const shown = hover ?? (lastIdx >= 0 ? { date: data.dates[lastIdx], o: data.o[lastIdx], h: data.h[lastIdx], l: data.l[lastIdx], c: data.c[lastIdx], v: data.v[lastIdx] } : null);
+  const activeIdx = hoverIdx ?? (data.c.length > 0 ? data.c.length - 1 : -1);
+  const shown = activeIdx >= 0 ? { date: data.dates[activeIdx], o: data.o[activeIdx], h: data.h[activeIdx], l: data.l[activeIdx], c: data.c[activeIdx], v: data.v[activeIdx] } : null;
+
+  const getOverlayValue = (k: OverlayKey): string | null => {
+    if (activeIdx < 0) return null;
+    if (k === "bb") {
+      const u = overlays.bb.up[activeIdx], l = overlays.bb.lo[activeIdx];
+      return u !== null && l !== null ? `${fmt(u)} / ${fmt(l)}` : null;
+    }
+    if (k === "ichimoku") {
+      const t = overlays.ichimoku.tenkan[activeIdx], kj = overlays.ichimoku.kijun[activeIdx];
+      return t !== null && kj !== null ? `${fmt(t)} / ${fmt(kj)}` : null;
+    }
+    if (k === "supertrend") return overlays.supertrend.line[activeIdx] !== null ? fmt(overlays.supertrend.line[activeIdx]) : null;
+    const arr = overlays[k] as (number | null)[];
+    return arr[activeIdx] !== null ? fmt(arr[activeIdx]) : null;
+  };
 
   return (
     <section className="rounded-xl border border-slate-800 bg-slate-900 p-4 shadow-sm">
