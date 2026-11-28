@@ -1,16 +1,12 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { Columnar, Row, useJSON } from "@/lib/data";
-import { getAvailableIndexes, getIndexAvailability } from "@/lib/index-registry";
-import { classifyIndex, computePerfStats, extractOhlcv } from "@/lib/market-analysis";
-import IndexSelector from "@/components/market-analysis/IndexSelector";
-import IndexSummary from "@/components/market-analysis/IndexSummary";
-import IndexPriceChart from "@/components/market-analysis/IndexPriceChart";
-import IndicatorPanels from "@/components/market-analysis/IndicatorPanels";
-import TechnicalSummary from "@/components/market-analysis/TechnicalSummary";
+import { Row, useJSON } from "@/lib/data";
+import { getAvailableIndexes } from "@/lib/index-registry";
+import { classifyIndex } from "@/lib/market-analysis";
 import IndexComparison from "@/components/market-analysis/IndexComparison";
 import IndexHeatmap from "@/components/market-analysis/IndexHeatmap";
-import PerformanceStatistics from "@/components/market-analysis/PerformanceStatistics";
+import IndexSelector from "@/components/market-analysis/IndexSelector";
+import SelectedIndexCard from "@/components/market-analysis/SelectedIndexCard";
 
 export default function MarketAnalysisPage() {
   const overview = useJSON<{ indexes?: Row[]; rows?: Row[] } | Row[]>("overview.json");
@@ -25,29 +21,27 @@ export default function MarketAnalysisPage() {
     return reg.length ? reg : ["VNINDEX", "VN30", "HNXINDEX", "UPCOMINDEX"].map(classifyIndex);
   }, [overviewRows]);
 
-  const [selected, setSelected] = useState("VNINDEX");
+  const [selectedList, setSelectedList] = useState<string[]>(["VNINDEX"]);
   const [favorites, setFavorites] = useState<string[]>([]);
-  const [recent, setRecent] = useState<string[]>([]);
+  const [cols, setCols] = useState<1 | 2 | 3>(1);
 
   useEffect(() => {
     try {
       const f = JSON.parse(localStorage.getItem("vn_idx_favs") || "[]");
-      const r = JSON.parse(localStorage.getItem("vn_idx_recent") || "[]");
-      const last = localStorage.getItem("vn_idx_last");
+      const s = JSON.parse(localStorage.getItem("vn_idx_selected") || "[]");
       if (Array.isArray(f)) setFavorites(f);
-      if (Array.isArray(r)) setRecent(r);
-      if (last) setSelected(last);
+      if (Array.isArray(s) && s.length > 0) setSelectedList(s);
     } catch {}
   }, []);
 
-  const handleSelect = (sym: string) => {
-    setSelected(sym);
-    try { localStorage.setItem("vn_idx_last", sym); } catch {}
-    setRecent((prev) => {
-      const next = [sym, ...prev.filter((x) => x !== sym)].slice(0, 8);
-      try { localStorage.setItem("vn_idx_recent", JSON.stringify(next)); } catch {}
-      return next;
-    });
+  const persistSelected = (next: string[]) => {
+    setSelectedList(next);
+    try { localStorage.setItem("vn_idx_selected", JSON.stringify(next)); } catch {}
+  };
+
+  const toggleIndex = (sym: string) => {
+    const next = selectedList.includes(sym) ? selectedList.filter((x) => x !== sym) : [...selectedList, sym];
+    persistSelected(next);
   };
 
   const toggleFavorite = (sym: string) => {
@@ -58,57 +52,71 @@ export default function MarketAnalysisPage() {
     });
   };
 
-  const idxCol = useJSON<Columnar>(`indicators/indexes/${selected}.json`);
-  const series = useMemo(() => extractOhlcv(idxCol.data), [idxCol.data]);
-  const stats = useMemo(() => (series ? computePerfStats(series) : null), [series]);
-  const availability = useMemo(() => getIndexAvailability(series), [series]);
+  const gridCls = cols === 1 ? "grid-cols-1" : cols === 2 ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1 lg:grid-cols-3";
 
   return (
     <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-4 lg:px-6">
       <IndexSelector
         indexes={indexes}
-        selected={selected}
-        onSelect={handleSelect}
+        selectedList={selectedList}
+        onToggle={toggleIndex}
+        onSelectAll={(syms) => persistSelected([...new Set([...selectedList, ...syms])])}
+        onClearAll={() => persistSelected([])}
         favorites={favorites}
         onToggleFavorite={toggleFavorite}
-        recent={recent}
-        latestClose={stats?.latestClose}
-        dailyPts={stats?.dailyChangePts}
-        dailyPct={stats?.dailyChangePct}
-        volume={series ? series.v[series.v.length - 1] : null}
-        lastDate={series ? series.dates[series.dates.length - 1] : null}
       />
 
-      {idxCol.loading && (
+      {selectedList.length > 1 && (
+        <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900 px-4 py-2 text-xs">
+          <span className="font-medium text-slate-300">
+            Displaying {selectedList.length} independent index dashboards
+          </span>
+          <div className="flex items-center gap-1">
+            <span className="mr-1 text-slate-400">Columns:</span>
+            {([1, 2, 3] as const).map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCols(c)}
+                className={`rounded px-2 py-0.5 font-semibold ${cols === c ? "bg-blue-600 text-white" : "bg-slate-950 text-slate-400 hover:text-slate-200"}`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {selectedList.length === 0 ? (
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-8 text-center text-sm text-slate-400">
-          Loading historical OHLCV data for {selected}...
+          No indices selected. Choose one or more indices from the selector above to begin technical analysis.
+        </div>
+      ) : (
+        <div className={`grid gap-4 ${gridCls}`}>
+          {selectedList.map((sym, idx) => {
+            const meta = indexes.find((i) => i.symbol === sym) ?? classifyIndex(sym);
+            return (
+              <SelectedIndexCard
+                key={sym}
+                meta={meta}
+                defaultExpanded={idx < 5}
+                showFullDetails={selectedList.length === 1 || cols === 1}
+                onRemove={toggleIndex}
+              />
+            );
+          })}
         </div>
       )}
 
-      {!idxCol.loading && availability.status === "UNAVAILABLE" && (
-        <div className="rounded-xl border border-rose-900/50 bg-rose-950/20 p-6 text-center text-sm text-rose-300">
-          <b>{selected}</b>: {availability.reason}
-        </div>
-      )}
-
-      {!idxCol.loading && (availability.status === "PARTIAL" || availability.status === "STALE") && (
-        <div className="rounded-lg border border-amber-800/50 bg-amber-950/20 px-4 py-2 text-xs text-amber-300">
-          <b>{availability.status}:</b> {availability.reason}
-        </div>
-      )}
-
-      {series && (
-        <>
-          <IndexSummary stats={stats} />
-          <IndexPriceChart data={series} symbol={selected} />
-          <IndicatorPanels data={series} />
-          <TechnicalSummary data={series} stats={stats} />
-          <PerformanceStatistics stats={stats} bars={series.c.length} />
-        </>
-      )}
-
-      <IndexComparison indexes={indexes} initial={selected} />
-      <IndexHeatmap indexes={indexes} overviewRows={overviewRows} selected={selected} onSelect={handleSelect} />
+      <IndexComparison indexes={indexes} initial={selectedList[0] ?? "VNINDEX"} />
+      <IndexHeatmap
+        indexes={indexes}
+        overviewRows={overviewRows}
+        selected={selectedList[0] ?? ""}
+        onSelect={(sym) => {
+          if (!selectedList.includes(sym)) persistSelected([...selectedList, sym]);
+        }}
+      />
     </main>
   );
 }
