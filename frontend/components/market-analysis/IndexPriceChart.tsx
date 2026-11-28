@@ -17,6 +17,7 @@ import {
   valueOn,
 } from "@/lib/chart-indicators";
 import type { ComputedIndicators, IndicatorGroup } from "@/lib/chart-indicators";
+import IndicatorBoard from "./indicators/IndicatorBoard";
 
 type Mode = "candle" | "line" | "area";
 type Range = "1M" | "3M" | "6M" | "1Y" | "2Y" | "ALL" | "CUSTOM";
@@ -256,47 +257,58 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
         </div>
       </div>
 
-      {/* Row 1 — OHLCV of the hovered bar (last bar when the crosshair is off the chart) */}
+      {/* Crosshair panel: the bar under the cursor (or the last bar) plus every enabled indicator
+          value for that exact trading date. Values come from the date-keyed lookup, never from the
+          latest bar, and missing observations stay N/A. */}
       {shown && (
-        <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs tabular-nums text-slate-300" data-testid="ohlcv-readout">
-          <span className="font-semibold text-slate-100" title={shown.date}>{formatTradingDate(shown.date)}</span>
-          <span>O: <b>{fmt(shown.o)}</b></span>
-          <span>H: <b>{fmt(shown.h)}</b></span>
-          <span>L: <b>{fmt(shown.l)}</b></span>
-          <span>C: <b>{fmt(shown.c)}</b></span>
-          <span>Vol: <b>{shown.v.toLocaleString("en-US")}</b></span>
-        </div>
-      )}
+        <div className="mt-2 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2" data-testid="crosshair-panel">
+          <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1 text-xs tabular-nums text-slate-300" data-testid="ohlcv-readout">
+            <span
+              className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[11px] font-semibold text-slate-100"
+              title={hoverDate === null ? "Latest bar" : "Bar under the crosshair"}
+            >
+              {formatTradingDate(shown.date)}
+            </span>
+            {([["O", shown.o], ["H", shown.h], ["L", shown.l]] as [string, number][]).map(([k, v]) => (
+              <span key={k} className="text-slate-500">{k}: <b className="font-semibold text-slate-200">{fmt(v)}</b></span>
+            ))}
+            <span className="text-slate-500">
+              C: <b className={`font-semibold ${shown.c >= shown.o ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>{fmt(shown.c)}</b>
+            </span>
+            <span className="text-slate-500">Vol: <b className="font-semibold text-slate-200">{shown.v.toLocaleString("en-US")}</b></span>
+          </div>
 
-      {/* Row 2 — values of the enabled indicators only, on the exact same trading date */}
-      {shown && activeDefs.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[11px] tabular-nums" data-testid="indicator-readout">
-          {readoutGroups.map(({ group, defs }) => (
-            <span key={group} className="inline-flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{GROUP_LABELS[group]}</span>
-              {defs.map((def) => (
-                <span key={def.key} className="inline-flex items-baseline gap-1">
-                  {def.parts.map((part, p) => {
-                    const v = valueOn(lookup, def.key, p, shown.date);
-                    const text = formatIndicatorValue(v, part.format);
-                    return (
-                      <span
-                        key={part.label}
-                        className="inline-flex items-baseline gap-1"
-                        data-indicator={`${def.key}.${p}`}
-                        data-value={v === null ? "" : String(v)}
-                        title={`${part.label} on ${shown.date}`}
-                      >
-                        <i className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: part.color }} aria-hidden />
-                        <span className="text-slate-400">{part.label}:</span>
-                        <b className={v === null ? "font-medium text-slate-500" : "font-semibold text-slate-100"}>{text}</b>
-                      </span>
-                    );
-                  })}
+          {activeDefs.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] tabular-nums" data-testid="indicator-readout">
+              {readoutGroups.map(({ group, defs }, gi) => (
+                <span key={group} className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                  {gi > 0 && <span className="mr-1 h-3 w-px bg-slate-800" aria-hidden />}
+                  <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-500">{GROUP_LABELS[group]}</span>
+                  {defs.map((def) => (
+                    <span key={def.key} className="inline-flex items-center gap-1 rounded border border-slate-800/70 bg-slate-900/60 px-1.5 py-0.5">
+                      {def.parts.map((part, p) => {
+                        const v = valueOn(lookup, def.key, p, shown.date);
+                        const text = formatIndicatorValue(v, part.format);
+                        return (
+                          <span
+                            key={part.label}
+                            className="inline-flex items-baseline gap-1"
+                            data-indicator={`${def.key}.${p}`}
+                            data-value={v === null ? "" : String(v)}
+                            title={`${part.label} on ${shown.date}`}
+                          >
+                            <i className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: part.color }} aria-hidden />
+                            <span className="text-slate-500">{part.label}</span>
+                            <b className={v === null ? "font-medium text-slate-500" : "font-semibold text-slate-100"}>{text}</b>
+                          </span>
+                        );
+                      })}
+                    </span>
+                  ))}
                 </span>
               ))}
-            </span>
-          ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -327,6 +339,17 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
       </div>
 
       <div ref={containerRef} className="mt-3 w-full" />
+
+      {/* Cards live outside the chart element: expanding a formula panel cannot re-create the chart */}
+      <IndicatorBoard
+        active={active}
+        computed={computed}
+        shownDate={shownDate}
+        index={activeIdx ?? -1}
+        close={shown?.c ?? null}
+        isHovering={hoverDate !== null}
+        onToggle={toggle}
+      />
     </section>
   );
 }
