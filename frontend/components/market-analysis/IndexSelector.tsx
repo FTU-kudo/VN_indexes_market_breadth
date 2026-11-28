@@ -1,6 +1,7 @@
 "use client";
 import { Check, Search, Star, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { sortIndexesForDisplay } from "@/lib/index-registry";
 import { IndexCategory, IndexMeta } from "@/lib/market-analysis";
 
 const CATS: ("All" | IndexCategory)[] = ["All", "Main Market", "Broad Market", "Sector", "Other"];
@@ -23,11 +24,12 @@ export default function IndexSelector({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return indexes.filter((idx) => {
+    const list = indexes.filter((idx) => {
       if (cat !== "All" && idx.category !== cat) return false;
       if (!q) return true;
       return idx.symbol.toLowerCase().includes(q) || idx.name.toLowerCase().includes(q);
     });
+    return sortIndexesForDisplay(list);
   }, [indexes, query, cat]);
 
   return (
