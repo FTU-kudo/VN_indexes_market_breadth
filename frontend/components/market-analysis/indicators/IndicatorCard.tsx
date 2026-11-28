@@ -85,9 +85,6 @@ export default function IndicatorCard({
           <h4 className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-300">{def.label}</h4>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <span className="rounded bg-slate-800/70 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wider text-slate-400">
-            {doc.category}
-          </span>
           <button
             type="button"
             onClick={onHide}
