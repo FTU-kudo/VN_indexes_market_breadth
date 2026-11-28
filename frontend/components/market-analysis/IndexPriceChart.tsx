@@ -8,6 +8,25 @@ import { bollinger, ema, ichimoku, parabolicSar, sma, supertrend } from "@/lib/t
 type Mode = "candle" | "line" | "area";
 type Range = "1M" | "3M" | "6M" | "1Y" | "2Y" | "ALL" | "CUSTOM";
 
+function timeToDateStr(t: Time): string {
+  if (typeof t === "string") return t.slice(0, 10);
+  if (typeof t === "number") return new Date(t * 1000).toISOString().slice(0, 10);
+  return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+}
+
+const DAILY_FMT = new Intl.DateTimeFormat("vi-VN", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+function formatDailyCrosshair(t: Time): string {
+  const s = timeToDateStr(t);
+  const d = new Date(`${s}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? s : DAILY_FMT.format(d);
+}
+
 const OVERLAY_DEFS = [
   { key: "sma10", label: "SMA 10", color: "#38bdf8" },
   { key: "sma20", label: "SMA 20", color: "#f59e0b" },
@@ -150,7 +169,7 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
     data.dates.forEach((d, i) => byDate.set(d, i));
     chart.subscribeCrosshairMove((param) => {
       if (!param.time) { setHoverIdx(null); return; }
-      const idx = byDate.get(String(param.time));
+      const idx = byDate.get(timeToDateStr(param.time));
       setHoverIdx(idx !== undefined ? idx : null);
     });
 
