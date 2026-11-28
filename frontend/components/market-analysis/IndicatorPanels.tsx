@@ -77,7 +77,7 @@ export default function IndicatorPanels({ data }: { data: OhlcvSeries }) {
             <span className="text-slate-400">RSI ({rsiPeriod}) [70/50/30]</span>
             <span className={`font-bold ${calc.rsiVal && calc.rsiVal >= 70 ? "text-rose-400" : calc.rsiVal && calc.rsiVal <= 30 ? "text-emerald-400" : "text-slate-100"}`}>{fmt(calc.rsiVal)}</span>
           </div>
-          <Sparkline data={calc.rsiSeries} />
+          <Sparkline values={calc.rsiSeries} up={(calc.rsiVal ?? 50) >= 50} />
           <div className="flex items-center justify-between">
             <span className="text-slate-400">MACD (12,26,9) / Sig</span>
             <span className="font-semibold text-slate-200">{fmt(calc.macdLine)} / {fmt(calc.macdSig)}</span>
@@ -161,7 +161,7 @@ export default function IndicatorPanels({ data }: { data: OhlcvSeries }) {
             <span className="text-slate-400">OBV</span>
             <span className="font-semibold text-slate-200">{Math.round(calc.obvVal).toLocaleString("en-US")}</span>
           </div>
-          <Sparkline data={calc.obvSeries} />
+          <Sparkline values={calc.obvSeries} up={calc.obvSeries.length >= 2 ? calc.obvSeries[calc.obvSeries.length - 1] >= calc.obvSeries[0] : true} />
           <p className="pt-1 text-[10px] text-slate-500">
             Note: OBV, MFI, and ADL are price-volume technical proxies, not actual institutional order-flow data.
           </p>
