@@ -5,8 +5,8 @@ import { fmt } from "@/lib/data";
 import { OhlcvSeries } from "@/lib/market-analysis";
 import { bollinger, ema, ichimoku, parabolicSar, sma, supertrend } from "@/lib/ta";
 
-type Mode = "candle" | "line";
-type Range = "1M" | "3M" | "6M" | "1Y" | "2Y" | "ALL";
+type Mode = "candle" | "line" | "area";
+type Range = "1M" | "3M" | "6M" | "1Y" | "2Y" | "ALL" | "CUSTOM";
 
 const OVERLAY_DEFS = [
   { key: "sma10", label: "SMA 10", color: "#38bdf8" },
@@ -32,6 +32,8 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
   const chartRef = useRef<IChartApi | null>(null);
   const [mode, setMode] = useState<Mode>("candle");
   const [range, setRange] = useState<Range>("1Y");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
   const [active, setActive] = useState<Record<OverlayKey, boolean>>({
     sma10: false, sma20: true, sma50: true, sma100: false, sma200: false,
     ema9: false, ema12: false, ema20: false, ema26: false, ema50: false,
@@ -64,8 +66,17 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
   const applyRange = (chart: IChartApi, r: Range) => {
     const n = data.dates.length;
     if (!n) return;
-    const bars: Record<Range, number> = { "1M": 22, "3M": 65, "6M": 130, "1Y": 252, "2Y": 504, ALL: n };
-    const count = Math.min(bars[r], n);
+    if (r === "CUSTOM" && customFrom && customTo) {
+      const fromIdx = data.dates.findIndex((d) => d >= customFrom);
+      let toIdx = n - 1;
+      for (let i = n - 1; i >= 0; i--) { if (data.dates[i] <= customTo) { toIdx = i; break; } }
+      if (fromIdx >= 0 && toIdx >= fromIdx) {
+        chart.timeScale().setVisibleLogicalRange({ from: fromIdx, to: toIdx });
+        return;
+      }
+    }
+    const bars: Record<Exclude<Range, "CUSTOM">, number> = { "1M": 22, "3M": 65, "6M": 130, "1Y": 252, "2Y": 504, ALL: n };
+    const count = Math.min(bars[r === "CUSTOM" ? "ALL" : r], n);
     chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - count), to: n - 1 });
   };
 
@@ -91,6 +102,14 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
         wickUpColor: "#10b981", wickDownColor: "#f43f5e",
       });
       s.setData(data.dates.map((d, i) => ({ time: d as Time, open: data.o[i], high: data.h[i], low: data.l[i], close: data.c[i] })));
+    } else if (mode === "area") {
+      const s = chart.addAreaSeries({
+        lineColor: "#3b82f6",
+        topColor: "rgba(59, 130, 246, 0.35)",
+        bottomColor: "rgba(59, 130, 246, 0.02)",
+        lineWidth: 2,
+      });
+      s.setData(data.dates.map((d, i) => ({ time: d as Time, value: data.c[i] })));
     } else {
       const s = chart.addLineSeries({ color: "#3b82f6", lineWidth: 2 });
       s.setData(data.dates.map((d, i) => ({ time: d as Time, value: data.c[i] })));
@@ -162,6 +181,7 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
           <div className="inline-flex rounded-md border border-slate-800 bg-slate-950 p-0.5 text-xs">
             <button type="button" onClick={() => setMode("candle")} className={`rounded px-2 py-1 font-medium ${mode === "candle" ? "bg-blue-600 text-white" : "text-slate-400"}`}>Candlestick</button>
             <button type="button" onClick={() => setMode("line")} className={`rounded px-2 py-1 font-medium ${mode === "line" ? "bg-blue-600 text-white" : "text-slate-400"}`}>Line</button>
+            <button type="button" onClick={() => setMode("area")} className={`rounded px-2 py-1 font-medium ${mode === "area" ? "bg-blue-600 text-white" : "text-slate-400"}`}>Area</button>
           </div>
         </div>
 
@@ -176,6 +196,8 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
               {r}
             </button>
           ))}
+          <input type="date" value={customFrom} onChange={(e) => { setCustomFrom(e.target.value); setRange("CUSTOM"); }} className="h-7 rounded border border-slate-800 bg-slate-950 px-1.5 text-[11px] text-slate-300" aria-label="From date" />
+          <input type="date" value={customTo} onChange={(e) => { setCustomTo(e.target.value); setRange("CUSTOM"); }} className="h-7 rounded border border-slate-800 bg-slate-950 px-1.5 text-[11px] text-slate-300" aria-label="To date" />
           <button
             type="button"
             onClick={() => chartRef.current && applyRange(chartRef.current, range)}
