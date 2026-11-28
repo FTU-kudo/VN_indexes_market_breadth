@@ -58,6 +58,9 @@ export default function IndexComparison({ indexes, initial }: { indexes: IndexMe
       grid: { vertLines: { color: "rgba(148,163,184,0.08)" }, horzLines: { color: "rgba(148,163,184,0.08)" } },
       width: el.clientWidth,
       height: 300,
+      // Same reason as the price chart: without a locale the library falls back to the browser
+      // language and the timeline reads "Tháng 7" instead of "Jul" for Vietnamese visitors.
+      localization: { locale: "en-US" },
     });
 
     const baseSym = aligned.ready[0];

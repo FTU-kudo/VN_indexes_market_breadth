@@ -12,10 +12,10 @@
 
 export type ChartTime = string | number | { year: number; month: number; day: number };
 
-const VN_MONTHS = [
-  "Tháng 1", "Tháng 2", "Tháng 3", "Tháng 4", "Tháng 5", "Tháng 6",
-  "Tháng 7", "Tháng 8", "Tháng 9", "Tháng 10", "Tháng 11", "Tháng 12",
-] as const;
+// English month abbreviations, the same shape lightweight-charts' own `dd MMM 'yy` dateFormat uses
+// with locale "en-US" ("16 Oct '26"). Kept as a table instead of Intl so the label is identical in
+// every browser and ICU version and can never fall back to the visitor's browser language.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
@@ -39,10 +39,10 @@ export function timeToDateStr(t: ChartTime): string {
 }
 
 /**
- * Daily trading date for display: `30 Tháng 10 '26`.
+ * Daily trading date for display: `30 Oct '26`.
  *
- * Deliberately not Intl-based: the string is identical in every browser and ICU version, it carries
- * no time component (the old `00:00:00` suffix came from lightweight-charts' built-in
+ * Deliberately not Intl-based: the string is always English regardless of the browser language, it
+ * carries no time component (the old `00:00:00` suffix came from lightweight-charts' built-in
  * `dd MMM 'yy` + `timeVisible` formatter) and no timezone can shift the day.
  */
 export function formatTradingDate(t: ChartTime): string {
@@ -51,7 +51,7 @@ export function formatTradingDate(t: ChartTime): string {
   if (!m) return iso;
   const month = Number(m[2]);
   if (month < 1 || month > 12) return iso;
-  return `${m[3]} ${VN_MONTHS[month - 1]} '${m[1].slice(2)}`;
+  return `${m[3]} ${MONTHS[month - 1]} '${m[1].slice(2)}`;
 }
 
 /** `YYYY-MM-DD` that the crosshair is currently on, or null when it is off the data. */
