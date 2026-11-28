@@ -257,3 +257,60 @@ export function ichimoku(h: number[], l: number[]) {
   const senkouB: N[] = h.map((_, i) => mid(h, l, i, 52));
   return { tenkan, kijun, senkouA, senkouB };
 }
+
+/** Rolling mean over a series that may contain leading nulls: a window is only used when it is full. */
+function rollingMean(x: N[], n: number): N[] {
+  const out: N[] = new Array(x.length).fill(null);
+  for (let i = n - 1; i < x.length; i++) {
+    let s = 0, ok = true;
+    for (let j = i - n + 1; j <= i; j++) {
+      const v = x[j];
+      if (v === null) { ok = false; break; }
+      s += v;
+    }
+    if (ok) out[i] = s / n;
+  }
+  return out;
+}
+
+/** Stochastic RSI: %K = position of RSI inside its own lookback range, %D = SMA(%K, dPeriod). */
+export function stochasticRsi(c: number[], rsiPeriod = 14, stochPeriod = 14, kPeriod = 3, dPeriod = 3) {
+  const r = rsi(c, rsiPeriod);
+  const raw: N[] = new Array(c.length).fill(null);
+  for (let i = stochPeriod - 1; i < c.length; i++) {
+    let hh = -Infinity, ll = Infinity, ok = true;
+    for (let j = i - stochPeriod + 1; j <= i; j++) {
+      const v = r[j];
+      if (v === null) { ok = false; break; }
+      if (v > hh) hh = v;
+      if (v < ll) ll = v;
+    }
+    if (!ok) continue;
+    const cur = r[i] as number;
+    raw[i] = hh === ll ? 50 : ((cur - ll) / (hh - ll)) * 100;
+  }
+  return { k: rollingMean(raw, kPeriod), d: rollingMean(rollingMean(raw, kPeriod), dPeriod) };
+}
+
+/** Annualised historical volatility (%) of log returns, sample std (ddof=1) — same as backend `hv_n`. */
+export function historicalVolatility(c: number[], period = 20, tradingDays = 252): N[] {
+  const out: N[] = new Array(c.length).fill(null);
+  const lr: N[] = new Array(c.length).fill(null);
+  for (let i = 1; i < c.length; i++) {
+    if (c[i - 1] > 0 && c[i] > 0) lr[i] = Math.log(c[i] / c[i - 1]);
+  }
+  for (let i = period; i < c.length; i++) {
+    let s = 0, ok = true;
+    for (let j = i - period + 1; j <= i; j++) {
+      const v = lr[j];
+      if (v === null) { ok = false; break; }
+      s += v;
+    }
+    if (!ok) continue;
+    const mean = s / period;
+    let ss = 0;
+    for (let j = i - period + 1; j <= i; j++) ss += ((lr[j] as number) - mean) ** 2;
+    out[i] = Math.sqrt(ss / (period - 1)) * Math.sqrt(tradingDays) * 100;
+  }
+  return out;
+}
