@@ -1,9 +1,9 @@
 "use client";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Columnar, fmt, tone, useJSON } from "@/lib/data";
+import { fmt, tone } from "@/lib/data";
 import { getIndexAvailability } from "@/lib/index-registry";
-import { computePerfStats, extractOhlcv, IndexMeta } from "@/lib/market-analysis";
+import { computePerfStats, IndexMeta, useIndexOhlcv } from "@/lib/market-analysis";
 import IndexPriceChart from "./IndexPriceChart";
 import IndexSummary from "./IndexSummary";
 import IndicatorPanels from "./IndicatorPanels";
@@ -19,8 +19,8 @@ type Props = {
 
 export default function SelectedIndexCard({ meta, defaultExpanded, showFullDetails, onRemove }: Props) {
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const idxCol = useJSON<Columnar>(`indicators/indexes/${meta.symbol}.json`);
-  const series = useMemo(() => extractOhlcv(idxCol.data), [idxCol.data]);
+  const idxCol = useIndexOhlcv(meta.symbol);
+  const series = idxCol.data;
   const stats = useMemo(() => (series ? computePerfStats(series) : null), [series]);
   const availability = useMemo(() => getIndexAvailability(series), [series]);
 

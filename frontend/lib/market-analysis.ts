@@ -1,5 +1,6 @@
 // Pure quantitative helpers for the Market Analysis module.
-import { Columnar } from "./data";
+import { useEffect, useState } from "react";
+import { Columnar, getJSON, PriceYear } from "./data";
 import { adx, atr, bollinger, macd, mfi, obv, rsi, sma, stochastic } from "./ta";
 
 export type IndexCategory = "Main Market" | "Broad Market" | "Sector" | "Other";
@@ -74,6 +75,45 @@ export function extractOhlcv(col: Columnar | null): OhlcvSeries | null {
     v.push(vi);
   }
   return dates.length ? { dates, o, h, l, c, v } : null;
+}
+
+export function useIndexOhlcv(symbol: string): { data: OhlcvSeries | null; loading: boolean } {
+  const [data, setData] = useState<OhlcvSeries | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    const curYear = new Date().getFullYear();
+    const years = [curYear - 2, curYear - 1, curYear];
+    Promise.all(years.map((y) => getJSON<PriceYear>(`prices/indexes/${symbol}/${y}.json`))).then((parts) => {
+      if (!live) return;
+      const dates: string[] = [];
+      const o: number[] = [], h: number[] = [], l: number[] = [], c: number[] = [], v: number[] = [];
+      const seen = new Set<string>();
+      for (const p of parts) {
+        if (!p?.d?.length) continue;
+        for (let i = 0; i < p.d.length; i++) {
+          const dt = p.d[i];
+          if (seen.has(dt)) continue;
+          const oi = p.o[i], hi = p.h[i], li = p.l[i], ci = p.c[i], vi = p.v[i] ?? 0;
+          if (![oi, hi, li, ci].every((x) => typeof x === "number" && Number.isFinite(x) && x > 0)) continue;
+          seen.add(dt);
+          dates.push(dt);
+          o.push(oi);
+          h.push(Math.max(oi, hi, li, ci));
+          l.push(Math.min(oi, hi, li, ci));
+          c.push(ci);
+          v.push(typeof vi === "number" && Number.isFinite(vi) ? vi : 0);
+        }
+      }
+      setData(dates.length ? { dates, o, h, l, c, v } : null);
+      setLoading(false);
+    });
+    return () => { live = false; };
+  }, [symbol]);
+
+  return { data, loading };
 }
 
 export type PerfStats = {
