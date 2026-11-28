@@ -69,7 +69,14 @@ export default function SelectedIndexCard({ meta, defaultExpanded, showFullDetai
       </div>
 
       {idxCol.loading && (
-        <div className="py-6 text-center text-xs text-slate-400">Loading historical OHLCV data for {meta.symbol}...</div>
+        <div className="space-y-3 py-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-12 animate-pulse rounded-lg bg-slate-800/50" />
+            ))}
+          </div>
+          <div className="h-[360px] animate-pulse rounded-xl bg-slate-800/40" />
+        </div>
       )}
 
       {!idxCol.loading && availability.status === "UNAVAILABLE" && (
