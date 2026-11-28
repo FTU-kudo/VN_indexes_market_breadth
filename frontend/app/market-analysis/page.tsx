@@ -9,17 +9,23 @@ import IndexSelector from "@/components/market-analysis/IndexSelector";
 import SelectedIndexCard from "@/components/market-analysis/SelectedIndexCard";
 
 export default function MarketAnalysisPage() {
-  const overview = useJSON<{ indexes?: Row[]; rows?: Row[] } | Row[]>("overview.json");
-  const overviewRows = useMemo(() => {
-    if (!overview.data) return [];
-    if (Array.isArray(overview.data)) return overview.data;
-    return overview.data.indexes ?? overview.data.rows ?? [];
-  }, [overview.data]);
+  const snap = useJSON<{ rows: Row[] }>("indicators/snapshot_indexes.json");
+  const names = useJSON<{ code: string; name: string }[]>("indexes.json");
+  const overviewRows = useMemo(() => snap.data?.rows ?? [], [snap.data]);
 
   const indexes = useMemo(() => {
     const reg = getAvailableIndexes(overviewRows);
-    return reg.length ? reg : ["VNINDEX", "VN30", "HNXINDEX", "UPCOMINDEX"].map(classifyIndex);
-  }, [overviewRows]);
+    const byCode = new Map((names.data ?? []).map((n) => [n.code, n.name]));
+    const merged = reg.map((r) => ({ ...r, name: byCode.get(r.symbol) || r.name }));
+    // Include any index in indexes.json even if snapshot_indexes.json doesn't have it yet
+    const seen = new Set(merged.map((m) => m.symbol));
+    for (const n of names.data ?? []) {
+      if (!seen.has(n.code)) {
+        merged.push({ ...classifyIndex(n.code), name: n.name || n.code, latestClose: null, dailyChangePct: null, latestDate: null });
+      }
+    }
+    return merged.length ? merged : ["VNINDEX", "VN30", "HNXINDEX", "UPCOMINDEX"].map(classifyIndex);
+  }, [overviewRows, names.data]);
 
   const [selectedList, setSelectedList] = useState<string[]>(["VNINDEX"]);
   const [favorites, setFavorites] = useState<string[]>([]);
