@@ -28,6 +28,12 @@ jobs:
         run: |
           npx tsc lib/valuation.ts --outDir /tmp/tsout --target ES2020 --module commonjs --skipLibCheck
           node ../tools/test_frontend_logic.mjs
+      - name: Test the chart dates, crosshair readout and indicator values
+        working-directory: frontend
+        run: |
+          npx tsc lib/chart-time.ts lib/chart-indicators.ts lib/ta.ts --outDir /tmp/chartout --target ES2020 --module commonjs --skipLibCheck --strict
+          TZ=UTC node ../tools/test_chart_logic.mjs
+          TZ=Asia/Ho_Chi_Minh node ../tools/test_chart_logic.mjs
       - name: Build the site exactly as Vercel does (shows the real error if it fails)
         working-directory: frontend
         env:
