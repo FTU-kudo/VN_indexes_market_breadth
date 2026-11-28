@@ -4,6 +4,52 @@ import { fmt } from "@/lib/data";
 import { computeTechnicalSignals, findSupportResistance, OhlcvSeries, PerfStats } from "@/lib/market-analysis";
 import { atr, bollinger, sma } from "@/lib/ta";
 
+type ToneKey = "bull" | "bear" | "neutral";
+
+function classifyTone(val: string | null | undefined): ToneKey {
+  if (!val) return "neutral";
+  if (["Bullish", "Strong Bullish", "Positive", "Strong", "Oversold", "Above"].includes(val)) return "bull";
+  if (["Bearish", "Strong Bearish", "Negative", "Weak", "Overbought", "High", "Below"].includes(val)) return "bear";
+  return "neutral";
+}
+
+const TONE_BADGE: Record<ToneKey, string> = {
+  bull: "border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+  bear: "border-rose-500/25 bg-rose-500/10 text-rose-600 dark:text-rose-400",
+  neutral: "border-slate-700/60 bg-slate-800/60 text-slate-300",
+};
+
+type BentoRow = { label: string; value: string; tone?: ToneKey };
+
+function BentoCard({ title, accent, rows, footnote }: { title: string; accent: string; rows: BentoRow[]; footnote?: string }) {
+  return (
+    <div className="flex flex-col justify-between rounded-xl border border-slate-800/70 bg-slate-950/60 p-3.5 transition hover:border-slate-700/80">
+      <div>
+        <h4 className={`text-xs font-bold uppercase tracking-wider ${accent}`}>{title}</h4>
+        <div className="mt-2.5 space-y-2">
+          {rows.map((r) => (
+            <div key={r.label} className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-normal text-slate-400">{r.label}</span>
+              <span
+                className={`font-semibold tabular-nums ${
+                  r.tone === "bull"
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : r.tone === "bear"
+                    ? "text-rose-600 dark:text-rose-400"
+                    : "text-slate-100"
+                }`}
+              >
+                {r.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+      {footnote && <p className="mt-3 border-t border-slate-800/60 pt-2 text-[11px] text-balance leading-relaxed text-slate-500">{footnote}</p>}
+    </div>
+  );
+}
+
 export default function TechnicalSummary({ data, stats }: { data: OhlcvSeries; stats: PerfStats | null }) {
   const sig = useMemo(() => computeTechnicalSignals(data), [data]);
   const sr = useMemo(() => findSupportResistance(data, 120, 5), [data]);
@@ -16,91 +62,115 @@ export default function TechnicalSummary({ data, stats }: { data: OhlcvSeries; s
     return { last: data.c[n], s20, s50, s200, atr14, bbW };
   }, [data]);
 
-  const badge = (label: string, val: string) => {
-    const good = ["Bullish", "Strong Bullish", "Positive", "Strong", "Oversold"].includes(val);
-    const bad = ["Bearish", "Strong Bearish", "Negative", "Weak", "Overbought", "High"].includes(val);
-    return (
-      <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
-        <span className="text-slate-400">{label}</span>
-        <span className={`font-bold ${good ? "text-emerald-400" : bad ? "text-rose-400" : "text-slate-200"}`}>{val}</span>
-      </div>
-    );
-  };
+  const signalRows: { label: string; value: string }[] = [
+    { label: "Trend", value: sig.trend },
+    { label: "Momentum", value: sig.momentum },
+    { label: "RSI (14)", value: sig.rsiState },
+    { label: "MACD", value: sig.macdState },
+    { label: "Moving Averages", value: sig.maState },
+    { label: "Volume", value: sig.volumeState },
+    { label: "Volatility", value: sig.volatilityState },
+  ];
+
+  const scoreGrad =
+    sig.score >= 60
+      ? "from-emerald-500 to-teal-400"
+      : sig.score <= 40
+      ? "from-rose-500 to-amber-500"
+      : "from-amber-500 to-yellow-400";
+
+  const cmp = (val: number | null): { text: string; tone: ToneKey } =>
+    val === null ? { text: "–", tone: "neutral" } : extra.last > val ? { text: `Above (${fmt(val)})`, tone: "bull" } : { text: `Below (${fmt(val)})`, tone: "bear" };
+
+  const c20 = cmp(extra.s20), c50 = cmp(extra.s50), c200 = cmp(extra.s200);
 
   return (
     <section className="grid gap-4 lg:grid-cols-3">
       {/* Technical Signal Dashboard */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-          <h3 className="text-sm font-bold text-slate-100">Technical Signal Dashboard</h3>
-          <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${sig.score >= 60 ? "bg-emerald-500/15 text-emerald-400" : sig.score <= 40 ? "bg-rose-500/15 text-rose-400" : "bg-amber-500/15 text-amber-400"}`}>
-            Score: {sig.score}/100
-          </span>
+      <div className="flex flex-col justify-between rounded-xl border border-slate-800/70 bg-slate-900/50 p-4">
+        <div>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-100">Technical Signal Dashboard</h3>
+            <span className="text-sm font-extrabold tabular-nums text-slate-100">{sig.score}/100</span>
+          </div>
+
+          {/* Linear Score Progress Bar */}
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className={`h-full rounded-full bg-gradient-to-r transition-all duration-500 ${scoreGrad}`}
+              style={{ width: `${Math.max(0, Math.min(100, sig.score))}%` }}
+            />
+          </div>
+
+          <div className="mt-3.5 space-y-1.5">
+            {signalRows.map((row) => {
+              const t = classifyTone(row.value);
+              return (
+                <div key={row.label} className="flex items-center justify-between rounded-lg border border-slate-800/70 bg-slate-950/60 px-3 py-1.5 text-xs">
+                  <span className="text-slate-400">{row.label}</span>
+                  <span className={`rounded border px-2 py-0.5 text-[11px] font-semibold ${TONE_BADGE[t]}`}>{row.value}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-1.5">
-          {badge("Trend", sig.trend)}
-          {badge("Momentum", sig.momentum)}
-          {badge("RSI (14)", sig.rsiState)}
-          {badge("MACD", sig.macdState)}
-          {badge("Moving Averages", sig.maState)}
-          {badge("Volume", sig.volumeState)}
-          {badge("Volatility", sig.volatilityState)}
-        </div>
-        <div className="mt-3 space-y-1 border-t border-slate-800 pt-2 text-[11px] text-slate-400">
+
+        <div className="mt-3 space-y-1 border-t border-slate-800/70 pt-2.5 text-[11px] text-slate-400">
           {sig.contributions.map((c) => (
-            <div key={c.name} className="flex justify-between">
+            <div key={c.name} className="flex items-center justify-between gap-2">
               <span>{c.name} ({c.weight}%)</span>
-              <span className="font-semibold text-slate-200">{c.points} pts — {c.detail}</span>
+              <span className="font-semibold tabular-nums text-slate-200">{c.points} pts</span>
             </div>
           ))}
-          <p className="pt-1 text-[10px] text-slate-500">
+          <p className="pt-1 text-[10px] text-balance text-slate-500">
             Descriptive composite score (0–100) combining Trend (30%), MA Alignment (25%), Momentum (25%), and Volume (20%). Not a predictive buy/sell signal.
           </p>
         </div>
       </div>
 
-      {/* 5-Section Technical Summary */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 lg:col-span-2">
-        <h3 className="border-b border-slate-800 pb-2 text-sm font-bold text-slate-100">Automated Technical Analysis Summary</h3>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2 text-xs">
-          <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
-            <h4 className="font-bold text-blue-400">1. Trend Analysis</h4>
-            <ul className="mt-1.5 space-y-1 text-slate-300">
-              <li>Price vs SMA20: <b>{extra.s20 ? (extra.last > extra.s20 ? "Above" : "Below") : "–"}</b> ({fmt(extra.s20)})</li>
-              <li>Price vs SMA50: <b>{extra.s50 ? (extra.last > extra.s50 ? "Above" : "Below") : "–"}</b> ({fmt(extra.s50)})</li>
-              <li>Price vs SMA200: <b>{extra.s200 ? (extra.last > extra.s200 ? "Above" : "Below") : "–"}</b> ({fmt(extra.s200)})</li>
-              <li>Overall Classification: <b>{sig.trend}</b></li>
-            </ul>
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
-            <h4 className="font-bold text-emerald-400">2. Momentum & Volume</h4>
-            <ul className="mt-1.5 space-y-1 text-slate-300">
-              <li>Momentum State: <b>{sig.momentum}</b> (RSI: {sig.rsiState})</li>
-              <li>MACD Signal: <b>{sig.macdState}</b></li>
-              <li>Volume Regime: <b>{sig.volumeState}</b></li>
-              <li>Avg 20D Volume: <b>{stats?.avgVol20d ? Math.round(stats.avgVol20d).toLocaleString("en-US") : "–"}</b></li>
-            </ul>
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
-            <h4 className="font-bold text-amber-400">3. Volatility & Risk</h4>
-            <ul className="mt-1.5 space-y-1 text-slate-300">
-              <li>ATR (14): <b>{fmt(extra.atr14)}</b></li>
-              <li>Bollinger Band Width: <b>{fmt(extra.bbW)}%</b></li>
-              <li>252D Annualized Vol: <b>{fmt(stats?.annVol252d)}%</b></li>
-              <li>Max Drawdown: <b className="text-rose-400">{fmt(stats?.maxDrawdown)}%</b></li>
-            </ul>
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
-            <h4 className="font-bold text-violet-400">4. Support & Resistance (120D, 5-bar pivot)</h4>
-            <div className="mt-1.5 space-y-1 text-slate-300">
-              <div><span className="text-rose-400 font-semibold">Resistance:</span> {sr.resistances.length ? sr.resistances.map((r) => `${fmt(r.level)} (+${fmt(r.distPct)}%)`).join(", ") : "None in 120D lookback"}</div>
-              <div><span className="text-emerald-400 font-semibold">Support:</span> {sr.supports.length ? sr.supports.map((s) => `${fmt(s.level)} (${fmt(s.distPct)}%)`).join(", ") : "None in 120D lookback"}</div>
-              <p className="text-[10px] text-slate-500">Objective swing highs/lows; historical reference zones, not exact predictions.</p>
-            </div>
-          </div>
+      {/* Automated Technical Analysis Summary — Bento Grid */}
+      <div className="rounded-xl border border-slate-800/70 bg-slate-900/50 p-4 lg:col-span-2">
+        <h3 className="border-b border-slate-800/70 pb-2.5 text-sm font-bold text-slate-100">Automated Technical Analysis Summary</h3>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <BentoCard
+            title="1. Trend Analysis"
+            accent="text-blue-400"
+            rows={[
+              { label: "Price vs SMA20", value: c20.text, tone: c20.tone },
+              { label: "Price vs SMA50", value: c50.text, tone: c50.tone },
+              { label: "Price vs SMA200", value: c200.text, tone: c200.tone },
+              { label: "Classification", value: sig.trend, tone: classifyTone(sig.trend) },
+            ]}
+          />
+          <BentoCard
+            title="2. Momentum & Volume"
+            accent="text-emerald-400"
+            rows={[
+              { label: "Momentum State", value: `${sig.momentum} (${sig.rsiState})`, tone: classifyTone(sig.momentum) },
+              { label: "MACD Signal", value: sig.macdState, tone: classifyTone(sig.macdState) },
+              { label: "Volume Regime", value: sig.volumeState, tone: classifyTone(sig.volumeState) },
+              { label: "Avg 20D Volume", value: stats?.avgVol20d ? Math.round(stats.avgVol20d).toLocaleString("en-US") : "–" },
+            ]}
+          />
+          <BentoCard
+            title="3. Volatility & Risk"
+            accent="text-amber-400"
+            rows={[
+              { label: "ATR (14)", value: fmt(extra.atr14) },
+              { label: "Bollinger Width", value: extra.bbW !== null ? `${fmt(extra.bbW)}%` : "–" },
+              { label: "252D Annualized Vol", value: stats?.annVol252d !== null ? `${fmt(stats?.annVol252d)}%` : "–" },
+              { label: "Max Drawdown", value: stats?.maxDrawdown !== null ? `${fmt(stats?.maxDrawdown)}%` : "–", tone: "bear" },
+            ]}
+          />
+          <BentoCard
+            title="4. Support & Resistance"
+            accent="text-violet-400"
+            rows={[
+              { label: "Resistance (120D)", value: sr.resistances.length ? sr.resistances.map((r) => `${fmt(r.level)} (+${fmt(r.distPct)}%)`).join(", ") : "None", tone: sr.resistances.length ? "bear" : "neutral" },
+              { label: "Support (120D)", value: sr.supports.length ? sr.supports.map((s) => `${fmt(s.level)} (${fmt(s.distPct)}%)`).join(", ") : "None", tone: sr.supports.length ? "bull" : "neutral" },
+            ]}
+            footnote="Objective 5-bar pivot swing highs/lows over 120 trading sessions; historical reference zones, not exact predictions."
+          />
         </div>
       </div>
     </section>
