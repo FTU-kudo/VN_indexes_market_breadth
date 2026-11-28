@@ -1,28 +1,22 @@
 "use client";
-import { Star, Search } from "lucide-react";
+import { Check, Search, Star, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import { fmt, tone } from "@/lib/data";
 import { IndexCategory, IndexMeta } from "@/lib/market-analysis";
 
 const CATS: ("All" | IndexCategory)[] = ["All", "Main Market", "Broad Market", "Sector", "Other"];
 
 type Props = {
   indexes: IndexMeta[];
-  selected: string;
-  onSelect: (sym: string) => void;
+  selectedList: string[];
+  onToggle: (sym: string) => void;
+  onSelectAll: (syms: string[]) => void;
+  onClearAll: () => void;
   favorites: string[];
   onToggleFavorite: (sym: string) => void;
-  recent: string[];
-  latestClose?: number | null;
-  dailyPts?: number | null;
-  dailyPct?: number | null;
-  volume?: number | null;
-  lastDate?: string | null;
 };
 
 export default function IndexSelector({
-  indexes, selected, onSelect, favorites, onToggleFavorite, recent,
-  latestClose, dailyPts, dailyPct, volume, lastDate,
+  indexes, selectedList, onToggle, onSelectAll, onClearAll, favorites, onToggleFavorite,
 }: Props) {
   const [query, setQuery] = useState("");
   const [cat, setCat] = useState<"All" | IndexCategory>("All");
@@ -36,49 +30,52 @@ export default function IndexSelector({
     });
   }, [indexes, query, cat]);
 
-  const current = indexes.find((i) => i.symbol === selected);
-
   return (
     <section className="rounded-xl border border-slate-800 bg-slate-900 p-4 shadow-sm">
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-100">{current?.symbol ?? selected}</h1>
-            <span className="rounded bg-blue-500/10 px-2 py-0.5 text-xs font-semibold text-blue-500">{current?.category ?? "Index"}</span>
-            <span className="rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-400">{current?.exchange ?? "VN"}</span>
-            <button
-              type="button"
-              onClick={() => onToggleFavorite(selected)}
-              title="Toggle favorite"
-              className="ml-1 text-slate-400 hover:text-amber-400"
-            >
-              <Star className={`h-4 w-4 ${favorites.includes(selected) ? "fill-amber-400 text-amber-400" : ""}`} />
-            </button>
-          </div>
-          <p className="mt-0.5 text-xs text-slate-400">{current?.name ?? selected}</p>
+          <h1 className="text-lg font-bold text-slate-100">Market Analysis — Multi-Index Selector</h1>
+          <p className="text-xs text-slate-400">
+            Select any combination of {indexes.length} discovered Vietnamese market indices.
+          </p>
         </div>
-
-        <div className="flex flex-wrap items-baseline gap-6 tabular-nums">
-          <div>
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Last Close</div>
-            <div className="text-2xl font-bold text-slate-100">{fmt(latestClose)}</div>
-          </div>
-          <div>
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Daily Change</div>
-            <div className={`text-sm font-semibold ${tone(dailyPts)}`}>
-              {dailyPts !== null && dailyPts !== undefined ? `${dailyPts > 0 ? "+" : ""}${fmt(dailyPts)} (${dailyPct !== null && dailyPct !== undefined ? `${dailyPct > 0 ? "+" : ""}${fmt(dailyPct)}%` : "–"})` : "–"}
-            </div>
-          </div>
-          <div>
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Volume</div>
-            <div className="text-sm font-semibold text-slate-200">{volume ? volume.toLocaleString("en-US") : "–"}</div>
-          </div>
-          <div>
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Last Updated</div>
-            <div className="text-xs font-medium text-slate-300">{lastDate ?? "–"}</div>
-          </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="rounded-full bg-blue-500/15 px-2.5 py-1 font-semibold text-blue-400">
+            {selectedList.length} selected
+          </span>
+          <button
+            type="button"
+            onClick={() => onSelectAll(filtered.map((i) => i.symbol))}
+            className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 font-medium text-slate-200 hover:bg-slate-800"
+          >
+            Select All ({filtered.length})
+          </button>
+          <button
+            type="button"
+            onClick={onClearAll}
+            className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 font-medium text-slate-300 hover:bg-slate-800"
+          >
+            Clear All
+          </button>
         </div>
       </div>
+
+      {/* Selected Chips */}
+      {selectedList.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {selectedList.map((sym) => (
+            <span
+              key={sym}
+              className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-0.5 text-xs font-semibold text-white"
+            >
+              {sym}
+              <button type="button" onClick={() => onToggle(sym)} aria-label={`Remove ${sym}`} className="rounded-full p-0.5 hover:bg-blue-700">
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
@@ -107,45 +104,32 @@ export default function IndexSelector({
         </div>
       </div>
 
-      {/* Favorites / Recent */}
-      {(favorites.length > 0 || recent.length > 0) && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-          {favorites.length > 0 && (
-            <>
-              <span className="font-semibold text-amber-400">★ Favorites:</span>
-              {favorites.map((s) => (
-                <button key={s} type="button" onClick={() => onSelect(s)} className={`rounded px-2 py-0.5 font-medium ${s === selected ? "bg-blue-600 text-white" : "bg-slate-950 text-slate-300 hover:bg-slate-800"}`}>{s}</button>
-              ))}
-            </>
-          )}
-          {recent.length > 0 && (
-            <>
-              <span className="ml-2 font-semibold text-slate-400">Recent:</span>
-              {recent.slice(0, 6).map((s) => (
-                <button key={s} type="button" onClick={() => onSelect(s)} className={`rounded px-2 py-0.5 font-medium ${s === selected ? "bg-blue-600 text-white" : "bg-slate-950 text-slate-300 hover:bg-slate-800"}`}>{s}</button>
-              ))}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Index Pills */}
-      <div className="mt-3 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-        {filtered.map((idx) => (
-          <button
-            key={idx.symbol}
-            type="button"
-            onClick={() => onSelect(idx.symbol)}
-            title={`${idx.name} (${idx.category})`}
-            className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
-              idx.symbol === selected
-                ? "border-blue-500 bg-blue-600 text-white"
-                : "border-slate-800 bg-slate-950 text-slate-200 hover:border-slate-700 hover:bg-slate-800"
-            }`}
-          >
-            {idx.symbol}
-          </button>
-        ))}
+      {/* Multi-select Index Grid */}
+      <div className="mt-3 flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+        {filtered.map((idx) => {
+          const active = selectedList.includes(idx.symbol);
+          const fav = favorites.includes(idx.symbol);
+          return (
+            <div
+              key={idx.symbol}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold transition ${
+                active
+                  ? "border-blue-500 bg-blue-600/20 text-blue-300"
+                  : "border-slate-800 bg-slate-950 text-slate-200 hover:border-slate-700 hover:bg-slate-800"
+              }`}
+            >
+              <button type="button" onClick={() => onToggle(idx.symbol)} className="inline-flex items-center gap-1.5" title={`${idx.name} (${idx.category})`}>
+                <span className={`flex h-3.5 w-3.5 items-center justify-center rounded border ${active ? "border-blue-400 bg-blue-600 text-white" : "border-slate-600"}`}>
+                  {active && <Check className="h-2.5 w-2.5" />}
+                </span>
+                <span>{idx.symbol}</span>
+              </button>
+              <button type="button" onClick={() => onToggleFavorite(idx.symbol)} aria-label={`Favorite ${idx.symbol}`} className="ml-0.5 text-slate-500 hover:text-amber-400">
+                <Star className={`h-3 w-3 ${fav ? "fill-amber-400 text-amber-400" : ""}`} />
+              </button>
+            </div>
+          );
+        })}
         {filtered.length === 0 && <span className="text-xs text-slate-500">No matching indices found.</span>}
       </div>
     </section>
