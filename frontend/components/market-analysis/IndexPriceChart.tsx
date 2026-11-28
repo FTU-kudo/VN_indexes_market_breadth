@@ -101,15 +101,21 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
       timeScale: {
         borderColor: "rgba(148,163,184,0.2)",
         // Daily bars carry a 00:00 UTC timestamp. With timeVisible the built-in formatter renders the
-        // clock part too ("30 Tháng 10 '26 00:00:00"); turning it off is the root fix for the suffix.
+        // clock part too ("30 Oct '26 00:00:00"); turning it off is the root fix for the suffix.
         timeVisible: false,
         secondsVisible: false,
       },
-      // And this guarantees the black crosshair label is date-only Vietnamese regardless of the
-      // browser locale. In lightweight-charts 4.2 timeFormatter feeds *only* the crosshair label
-      // (tick marks use tickMarkFormatter), so the axis rendering is untouched. It receives the
-      // original time ("2026-10-30"), which we print as-is: no UTC+7 conversion, no day shift.
-      localization: { timeFormatter: (t: Time) => formatTradingDate(t as ChartTime) },
+      // locale is pinned to "en-US": the library defaults to navigator.language, which rendered the
+      // axis and crosshair month names in Vietnamese ("Tháng 12") for vi-VN visitors. It also drives
+      // the axis tick marks (Dec / 2026 / 3), so the whole timeline stays English.
+      //
+      // timeFormatter additionally guarantees a date-only label. In lightweight-charts 4.2 it feeds
+      // *only* the crosshair label (tick marks use tickMarkFormatter), and it receives the original
+      // time ("2026-10-30"), which we print as-is: no UTC+7 conversion, no day shift.
+      localization: {
+        locale: "en-US",
+        timeFormatter: (t: Time) => formatTradingDate(t as ChartTime),
+      },
       rightPriceScale: { borderColor: "rgba(148,163,184,0.2)" },
     });
     chartRef.current = chart;

@@ -71,22 +71,35 @@ const near = (a, b, abs = 6e-5) => typeof a === "number" && typeof b === "number
 for (const d of ["2024-11-22", "2025-06-30", "2026-01-05", "2026-09-30", "2026-10-30", "2026-11-27"]) {
   ok(timeToDateStr(d) === d, `timeToDateStr must keep ${d}`);
 }
-ok(formatTradingDate("2026-10-30") === "30 Tháng 10 '26", "VN daily format");
-ok(formatTradingDate("2026-09-30") === "30 Tháng 9 '26", "VN daily format (single-digit month)");
-ok(formatTradingDate("2026-01-05") === "05 Tháng 1 '26", "zero padded day");
+ok(formatTradingDate("2026-10-30") === "30 Oct '26", "English daily format");
+ok(formatTradingDate("2026-09-30") === "30 Sep '26", "English daily format (September)");
+ok(formatTradingDate("2026-01-05") === "05 Jan '26", "zero padded day");
 
 // 1b. no time component anywhere, whatever the source representation
 for (const t of ["2026-10-30", "2026-10-30T00:00:00Z", { year: 2026, month: 10, day: 30 }]) {
   const s = formatTradingDate(t);
   ok(!s.includes(":") && !s.includes("00:00") && !/\d{2}:\d{2}/.test(s), `no clock in "${s}"`);
-  ok(s === "30 Tháng 10 '26", `all time shapes format alike (${JSON.stringify(t)})`);
+  ok(s === "30 Oct '26", `all time shapes format alike (${JSON.stringify(t)})`);
 }
 
 // 1c. a UTC-midnight provider timestamp stays on the same Vietnamese trading date (no +7 shift)
 const utcMidnight = Date.UTC(2026, 9, 30) / 1000; // 2026-10-30T00:00:00Z
 ok(timeToDateStr(utcMidnight) === "2026-10-30", "UTC midnight -> same calendar date");
-ok(formatTradingDate(utcMidnight) === "30 Tháng 10 '26", "UTC midnight -> 30 Tháng 10 '26");
+ok(formatTradingDate(utcMidnight) === "30 Oct '26", "UTC midnight -> 30 Oct '26");
 ok(timeToDateStr(Date.UTC(2026, 0, 5) / 1000) === "2026-01-05", "January timestamp not shifted by 7h");
+
+// 1c2. the whole timeline is English: no Vietnamese month names, ASCIi only, stable shape
+const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+for (let m = 1; m <= 12; m++) {
+  const iso = `2026-${String(m).padStart(2, "0")}-15`;
+  const out = formatTradingDate(iso);
+  ok(out === `15 ${MONTH_ABBR[m - 1]} '26`, `month ${m} renders as ${MONTH_ABBR[m - 1]} (got ${out})`);
+}
+for (const d of ["2024-12-31", "2025-02-03", "2026-07-01", "2026-11-27"]) {
+  const out = formatTradingDate(d);
+  ok(/^\d{2} [A-Z][a-z]{2} '\d{2}$/.test(out), `date shape is "DD Mon 'YY": ${out}`);
+  ok(!/[^\x20-\x7E]/.test(out), `date label is pure ASCII (browser-language proof): ${out}`);
+}
 
 // 1d. identity over a whole year of real bars (catches any off-by-one, in any timezone)
 const vn = loadFrontendSeries("VNINDEX");
