@@ -10,6 +10,21 @@ export type IndexRegistryEntry = IndexMeta & {
   latestDate: string | null;
 };
 
+export const PRIORITY_INDEX_ORDER = ["VNINDEX", "VN30"] as const;
+
+export function sortIndexesForDisplay<T extends { symbol: string }>(indexes: T[]): T[] {
+  return [...indexes].sort((a, b) => {
+    const aP = PRIORITY_INDEX_ORDER.indexOf(a.symbol as (typeof PRIORITY_INDEX_ORDER)[number]);
+    const bP = PRIORITY_INDEX_ORDER.indexOf(b.symbol as (typeof PRIORITY_INDEX_ORDER)[number]);
+    if (aP !== -1 || bP !== -1) {
+      if (aP === -1) return 1;
+      if (bP === -1) return -1;
+      return aP - bP;
+    }
+    return a.symbol.localeCompare(b.symbol);
+  });
+}
+
 export function getAvailableIndexes(overviewRows: Row[]): IndexRegistryEntry[] {
   const seen = new Set<string>();
   const out: IndexRegistryEntry[] = [];

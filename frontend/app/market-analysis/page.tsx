@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { Row, useJSON } from "@/lib/data";
-import { getAvailableIndexes } from "@/lib/index-registry";
+import { getAvailableIndexes, sortIndexesForDisplay } from "@/lib/index-registry";
 import { classifyIndex } from "@/lib/market-analysis";
 import IndexComparison from "@/components/market-analysis/IndexComparison";
 import IndexHeatmap from "@/components/market-analysis/IndexHeatmap";
