@@ -4,6 +4,7 @@ import { fmt } from "@/lib/data";
 import { OhlcvSeries } from "@/lib/market-analysis";
 import { adl, adx, macd, mfi, obv, roc, rsi, sma, stochastic, supertrend, williamsR } from "@/lib/ta";
 import Sparkline from "@/components/Sparkline";
+import MathText from "./MathText";
 
 export default function IndicatorPanels({ data }: { data: OhlcvSeries }) {
   const [rsiPeriod, setRsiPeriod] = useState<6 | 9 | 14 | 21>(14);
@@ -126,8 +127,9 @@ export default function IndicatorPanels({ data }: { data: OhlcvSeries }) {
               {calc.stDir === 1 ? "Bullish" : "Bearish"} ({fmt(calc.stLine)})
             </span>
           </div>
-          <p className="pt-2 text-[11px] leading-relaxed text-slate-500">
-            Methodology: ADX ≥ 25 with +DI &gt; -DI classifies as Strong Bullish; ADX &lt; 25 with +DI &gt; -DI as Bullish (and vice versa for Bearish).
+          <p className="pt-2 text-[11px] leading-relaxed text-slate-400">
+            <MathText tex="\text{ADX} \ge 25 \land +\text{DI} > -\text{DI} \implies \text{Strong Bullish}" className="block" />
+            <MathText tex="\text{ADX} < 25 \land +\text{DI} > -\text{DI} \implies \text{Bullish}" className="mt-1 block" />
           </p>
         </div>
       </div>
