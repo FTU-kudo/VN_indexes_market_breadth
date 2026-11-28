@@ -21,7 +21,13 @@ REQUIRED = """app/layout.tsx app/globals.css app/page.tsx app/breadth/page.tsx a
 app/stock/[symbol]/page.tsx app/monitor/page.tsx components/CandleChart.tsx components/Clock.tsx components/FundamentalView.tsx
 components/LineChart.tsx components/Nav.tsx components/Sparkline.tsx components/ThemeProvider.tsx components/ThemeToggle.tsx
 components/Ui.tsx lib/data.ts lib/prices.ts lib/ta.ts lib/valuation.ts package.json tailwind.config.ts tsconfig.json
-postcss.config.js next.config.mjs""".split()
+postcss.config.js next.config.mjs lib/chart-time.ts lib/chart-indicators.ts lib/indicator-docs.ts lib/indicator-signals.ts
+components/market-analysis/TechnicalFormula.tsx components/market-analysis/indicators/IndicatorBoard.tsx
+components/market-analysis/indicators/IndicatorCard.tsx components/market-analysis/indicators/IndicatorCategorySection.tsx
+components/market-analysis/indicators/IndicatorGauge.tsx components/market-analysis/indicators/IndicatorSparkline.tsx
+components/market-analysis/indicators/IndicatorMethodology.tsx
+components/market-analysis/indicators/IndicatorStatus.tsx
+components/market-analysis/indicators/IndicatorFormulaPanel.tsx""".split()
 IMPORT = re.compile(r"""(?:from|import)\s*\(?\s*["']((?:@/|\./|\.\./)[^"']+)["']""")
 PATH_COMMENT = re.compile(r"^(?://|#)\s+((?:frontend|backend|tests|tools|\.github)/\S+)\s*$")
 

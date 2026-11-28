@@ -34,6 +34,11 @@ jobs:
           npx tsc lib/chart-time.ts lib/chart-indicators.ts lib/ta.ts --outDir /tmp/chartout --target ES2020 --module commonjs --skipLibCheck --strict
           TZ=UTC node ../tools/test_chart_logic.mjs
           TZ=Asia/Ho_Chi_Minh node ../tools/test_chart_logic.mjs
+      - name: Test the indicator documentation, formulas and classifications
+        working-directory: frontend
+        run: |
+          npx tsc lib/indicator-docs.ts lib/indicator-signals.ts lib/chart-indicators.ts lib/chart-time.ts lib/ta.ts --outDir /tmp/docsout --target ES2020 --module commonjs --skipLibCheck --strict
+          node ../tools/test_indicator_docs.mjs
       - name: Build the site exactly as Vercel does (shows the real error if it fails)
         working-directory: frontend
         env:

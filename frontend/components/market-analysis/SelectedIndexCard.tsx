@@ -6,7 +6,6 @@ import { getIndexAvailability } from "@/lib/index-registry";
 import { computePerfStats, IndexMeta, useIndexOhlcv } from "@/lib/market-analysis";
 import IndexPriceChart from "./IndexPriceChart";
 import IndexSummary from "./IndexSummary";
-import IndicatorPanels from "./IndicatorPanels";
 import PerformanceStatistics from "./PerformanceStatistics";
 import TechnicalSummary from "./TechnicalSummary";
 
@@ -96,7 +95,6 @@ export default function SelectedIndexCard({ meta, defaultExpanded, showFullDetai
           <IndexPriceChart data={series} symbol={meta.symbol} />
           {showFullDetails && (
             <>
-              <IndicatorPanels data={series} />
               <TechnicalSummary data={series} stats={stats} />
               <PerformanceStatistics stats={stats} bars={series.c.length} />
             </>
