@@ -1,3 +1,4 @@
+# tests/test_signals.py
 import json
 import math
 
