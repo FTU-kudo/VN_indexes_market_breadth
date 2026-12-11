@@ -72,3 +72,49 @@ UNCLASSIFIED = "Unclassified"
 
 # ---- Eras for the before/after comparison
 ERA_SPLIT = date(2020, 1, 1)
+
+# ---- Signals (Signal Analysis tab) -------------------------------------------------------------
+# All thresholds are theory/literature defaults frozen BEFORE looking at any evaluation result.
+# Change one here, re-run `python -m backend.calculate_signals`, and the method block in the output
+# records the new value (docs/SIGNALS.md explains each one).
+SIGNAL_METHOD_VERSION = "1.0.0"
+SIGNAL_SCORE_SESSIONS = 260          # sessions of scores computed each run (hysteresis + score history)
+SIGNAL_SCORE_HISTORY_DAYS = 120      # written to data/signals/score_history.json
+SIGNAL_HISTORY_BARS = 1560           # price window used by the daily run (~5 years: own-history percentiles + 12m momentum)
+SIGNAL_MIN_BARS_FULL = 120           # fewer bars -> no composite; technical families only
+SIGNAL_MIN_BARS_TECHNICAL = 60       # fewer bars -> no signal at all
+SIGNAL_HALTED_SESSIONS = 5           # no bar in the last N sessions -> HALTED
+SIGNAL_MIN_ADV_VND = 1_000_000_000   # 20-session median traded value below this -> ILLIQUID warning
+SIGNAL_UNTRADEABLE_ADV_VND = 100_000_000  # below this the class is capped at Neutral (owner decision Q1)
+SIGNAL_ILLIQ_ZERO_VOL_DAYS = 4       # zero-volume sessions in 20 -> ILLIQUID
+SIGNAL_FAMILY_WEIGHTS = {"trend": 0.25, "momentum": 0.25, "rel_strength": 0.15, "flow": 0.10,
+                         "value_quality": 0.15, "risk": 0.10}
+SIGNAL_FAMILY_MIN_AVAILABLE = 0.60   # a family needs this share of its weight, else n/a
+SIGNAL_MIN_TOTAL_WEIGHT = 0.60       # less than this available -> "Insufficient data"
+SIGNAL_CLASS_THRESHOLDS = {"strong_bullish": 75.0, "bullish": 60.0, "bearish": 40.0, "avoid": 25.0}
+SIGNAL_HYSTERESIS_MARGIN = 5.0       # move a class only when the score clears the boundary by this much
+SIGNAL_HYSTERESIS_SESSIONS = 2       # ... or when the new raw class has held for this many sessions
+SIGNAL_PRICE_LIMITS = {"HOSE": 0.07, "HNX": 0.10, "UPCOM": 0.15}   # daily limits; VERIFY against current exchange rules
+SIGNAL_LIMIT_TOLERANCE = 0.002       # a limit hit is a move within 0.2 pp of the limit (tick rounding)
+SIGNAL_DRAWDOWN_WARN = 35.0          # % below the 252-day high
+SIGNAL_DRAWDOWN_CRITICAL = 50.0
+# HV20 is inside HV60, so the ratio is bounded by sqrt(60/20) = 1.73: a threshold of 1.8 could never fire.
+SIGNAL_VOL_SPIKE_RATIO = 1.4         # HV20 / HV60 (see docs/SIGNALS.md: the 1.8 in the brief is unreachable)
+SIGNAL_GAP_DOWN_PCT = 5.0            # open this far below the previous close
+SIGNAL_FLOOR_HITS = 2                # limit-down sessions in 5
+SIGNAL_LOSING_STREAK = 7
+SIGNAL_PROFIT_DECLINE_PCT = -30.0    # TTM profit growth year on year
+SIGNAL_MARGIN_COMPRESSION_BP = 300   # net margin down this many basis points year on year
+SIGNAL_HIGH_LEVERAGE = 3.0           # liabilities / equity (non-financials only)
+SIGNAL_INTEREST_COVERAGE = 1.5       # operating profit / interest expense
+SIGNAL_EXTREME_VALUATION_PCT = 95    # percentile of the sector distribution
+SIGNAL_SECTOR_MIN_MEMBERS = 8        # sector-relative ranks need this many members, else market-wide
+SIGNAL_REGIME_RISK_ON = 50.0         # breadth composite >= this and VNINDEX > SMA200 -> risk-on
+SIGNAL_REGIME_RISK_OFF = 30.0        # composite < this and VNINDEX < SMA200 -> risk-off
+SIGNAL_COST_BROKERAGE_BPS = 15.0     # ASSUMPTION: brokerage per side, basis points
+SIGNAL_COST_SELL_TAX_BPS = 10.0      # ASSUMPTION: Vietnamese sell-side transfer tax
+SIGNAL_BACKTEST_HORIZONS = (1, 5, 20, 60)   # forward sessions
+SIGNAL_BACKTEST_MIN_NAMES = 30       # a rebalance date needs this many scored names
+SIGNAL_BACKTEST_MIN_IC_DATES = 30    # ... and this many dates per era for the IC t-stat
+SIGNAL_REFERENCE_ENTITY_TYPES = DATA / "reference" / "entity_types.csv"   # optional override file
+SIGNAL_REFERENCE_SECTORS = DATA / "reference" / "sectors.csv"

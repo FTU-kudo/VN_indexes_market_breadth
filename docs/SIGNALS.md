@@ -1,0 +1,351 @@
+# Signal Analysis — method statement
+
+Written before the code, as required (Phase 1). It describes exactly what the Signal Analysis tab computes, in the
+order the engine computes it, so that any number in the UI can be traced back to a rule below. Every threshold named
+here is a constant in `backend/config.py` and is written into `data/signals/snapshot.json → method`, so the page can
+never drift from the method that produced it.
+
+**This is a description of the market, not advice and not a prediction.** The signals rank *relative* attractiveness
+inside the Vietnamese equity universe on one date. They say nothing about the market going up. A "bearish" class means
+*avoid or reduce* — there is no retail short selling in Vietnam, so the wording is deliberately not "sell".
+
+Status of the method on 2020→today data is stated on the page itself (`validated` or
+**`Experimental – not validated`**), taken from `data/signals/validation.json`. If the file is missing or the metrics do
+not clear the bar in §9.4 the page says experimental. It does not fall back to "trust me".
+
+---
+
+## 1. Universe and what gets scored
+
+1,516 symbols from `data/stocks.json` (`SymbolType = ST`, HOSE 412 / HNX 299 / UPCOM 805). Two things are decided
+before any factor is computed:
+
+| Gate | Rule | Config |
+|---|---|---|
+| **Tradable history** | ≥ 60 sessions of bars in the window, otherwise no signal at all (`insufficient_history`) | `SIGNAL_MIN_BARS_TECHNICAL` |
+| **Full score** | ≥ 120 sessions, otherwise technical families only — the value/quality family is marked unavailable, never filled with a default | `SIGNAL_MIN_BARS_FULL` |
+| **HALTED** | no bar in the last 5 sessions → critical warning, class capped at Neutral, shown as `HALTED` | `SIGNAL_HALTED_SESSIONS` |
+| **ILLIQUID** | 20-session *median* traded value < 1.0 bn VND → warning; class still shown | `SIGNAL_MIN_ADV_VND` |
+| **Untradeable** | ADV20 < 0.1 bn VND (owner decision Q1) → class capped at Neutral, warning, excluded from the top-25 lists | `SIGNAL_UNTRADEABLE_ADV_VND` |
+| **Excluded rows** | the stock keeps a row with `excluded_reason` and a null score; it is not silently dropped | — |
+
+Trading-status (`SymbolAdminStatusCode`) is **not collected** — a collection change needs owner approval (Phase 0,
+Q2). The `TRADING_STATUS` warning code exists and stays unevaluated; the page says so. Halt detection therefore rests
+only on missing bars.
+
+The price window is the last **1,560 sessions** (≈ 5.5 years; long enough for a 252-session high, a 12-1 momentum and
+a 5-year own-history valuation percentile). Fundamentals are joined **as-of the filing date**, not the period end, and
+a filing older than 400 days stops contributing (`MAX_FILING_AGE_DAYS`).
+
+---
+
+## 2. Factor library
+
+33 factors in 6 families. Each factor has a `direction` (+1: higher is better, −1: lower is better) and an in-family
+weight. Family memberships and weights are **frozen before evaluation** (no tuning on the evaluation period); they are
+theory-based, not fitted.
+
+### 2.1 Trend — weight 0.25
+
+| Factor | w | dir | Definition |
+|---|---|---|---|
+| `close_vs_sma50` | 0.10 | +1 | close − SMA50, in ATR(14) units |
+| `close_vs_sma200` | 0.25 | +1 | close − SMA200, in ATR(14) units |
+| `sma50_vs_sma200` | 0.15 | +1 | SMA50 / SMA200 − 1 |
+| `sma200_slope20` | 0.15 | +1 | SMA200 today / SMA200 20 sessions ago − 1 |
+| `adx_trend` | 0.10 | +1 | ADX(14) signed by the dominant DI; undefined when ADX ≤ 20 |
+| `dist_252_high` | 0.10 | +1 | close / max(close, 252) − 1 (≤ 0; nearer zero is stronger) |
+| `supertrend` | 0.075 | +1 | +1 when Supertrend(10, 3) is bullish, −1 otherwise |
+| `psar` | 0.075 | +1 | +1 when Parabolic SAR is below the close |
+
+### 2.2 Momentum — weight 0.25
+
+| Factor | w | dir | Definition |
+|---|---|---|---|
+| `mom_12_1` | 0.35 | +1 | close 21 sessions ago / close 273 sessions ago − 1 (skips the last month: short-term reversal) |
+| `mom_6m` | 0.30 | +1 | close / close 126 sessions ago − 1 |
+| `mom_3m` | 0.20 | +1 | close / close 63 sessions ago − 1 |
+| `mom_6m_voladj` | 0.15 | +1 | 6-month return / annualised 60-day volatility |
+
+### 2.3 Relative strength — weight 0.15
+
+| Factor | w | dir | Definition |
+|---|---|---|---|
+| `rs_20` | 0.25 | +1 | stock 20-session return − VNINDEX 20-session return (pp) |
+| `rs_50` | 0.30 | +1 | same over 50 sessions |
+| `rs_100` | 0.25 | +1 | same over 100 sessions |
+| `rs_sector_60` | 0.20 | +1 | stock 63-session return − its **sector index** 63-session return; undefined without a real sector |
+
+### 2.4 Money flow — weight 0.10
+
+| Factor | w | dir | Definition |
+|---|---|---|---|
+| `obv_slope20` | 0.30 | +1 | (OBV − OBV 20 sessions ago) / volume traded in those 20 sessions |
+| `mfi_14` | 0.25 | +1 | MFI(14): volume-weighted RSI of the typical price |
+| `ad_slope20` | 0.25 | +1 | (A/D line − A/D 20 sessions ago) / 20-session volume |
+| `volume_pressure` | 0.20 | +1 | Σ volume × sign(daily return) over 20 sessions / total volume |
+
+### 2.5 Value and quality — weight 0.15 (entity-type specific)
+
+Point-in-time: TTM figures come from statements as published on or before the date. Market cap = adjusted close ×
+assumed share count (§10), so P/E and P/B before 2020 are **indicative**, not exact.
+
+| Factor | w (other) | dir | Definition |
+|---|---|---|---|
+| `earnings_yield` | 0.15 | +1 | TTM net profit / market cap (= 1 / P/E); non-financials only |
+| `pb_inv` | 0.15 | +1 | parent equity / market cap (= 1 / P/B) |
+| `roe_ttm` | 0.20 | +1 | TTM net profit / latest parent equity |
+| `ni_growth_yoy` | 0.20 | +1 | TTM net profit / TTM net profit four quarters earlier − 1; undefined when the base is ≤ 0 |
+| `margin_trend` | 0.10 | +1 | TTM net margin − TTM net margin four quarters earlier (pp); non-financials only |
+| `leverage_inv` | 0.10 | +1 | parent equity / total liabilities; non-financials only (≥ 12 % equity) |
+| `pe_own_pct` | 0.05 | −1 | percentile of today's P/E inside the stock's own last 1,260 sessions |
+| `pb_own_pct` | 0.05 | −1 | same for P/B |
+
+**Entity types** (`detect_entity_type`, from statement line labels, with an optional
+`data/reference/entity_types.csv` override): `bank` (28), `securities` (43), `insurance` (11), `other` (1,434) on
+2026-12-10. A bank is never scored on `earnings_yield`, `margin_trend` or `leverage_inv`, because those line items do
+not mean the same thing for a bank. Financials use this sub-weights instead:
+
+| Entity | Sub-weights |
+|---|---|
+| `bank` | `pb_inv` 0.30, `roe_ttm` 0.35, `ni_growth_yoy` 0.20, `pb_own_pct` 0.15 |
+| `securities` | `pb_inv` 0.35, `roe_ttm` 0.25, `ni_growth_yoy` 0.25, `pb_own_pct` 0.15 |
+| `insurance` | `pb_inv` 0.35, `roe_ttm` 0.30, `ni_growth_yoy` 0.20, `pb_own_pct` 0.15 |
+
+Detection needs at least two matching labels in the statement set (one label is treated as noise) and falls back to
+`other`.
+
+### 2.6 Risk — weight 0.10
+
+| Factor | w | dir | Definition |
+|---|---|---|---|
+| `hv_ratio_inv` | 0.25 | −1 | HV20 / HV60 (annualised); > 1 means volatility is expanding |
+| `atr_pct_inv` | 0.25 | −1 | ATR(14) / close |
+| `max_dd_inv` | 0.20 | +1 | deepest close-to-close drawdown inside the last 252 sessions (negative %) |
+| `beta_inv` | 0.15 | −1 | 252-session beta of daily returns against VNINDEX |
+| `downside_dev_inv` | 0.15 | −1 | annualised standard deviation of negative daily returns |
+
+---
+
+## 3. From raw value to 0–100 score
+
+1. **Winsorise** each date's cross-section at its 1st/99th percentile (`winsorize_rows`) — one 300 % momentum outlier
+   cannot own the top of the table.
+2. **Percentile rank** inside the *eligible* universe on that date: `pct_rank_rows` → 0–100, NaN stays NaN. Ranks are
+   used instead of z-scores so a fat tail cannot dominate; the direction flag flips the rank (`100 − pct`).
+3. **Sector-relative ranks** where the factor is marked `SECTOR_RELATIVE` (`rs_sector_60`, `earnings_yield`, `pb_inv`,
+   `roe_ttm`, `margin_trend`, `pe_own_pct`, `pb_own_pct`, `leverage_inv`): a bank's P/B is compared with banks. This is
+   only done when the sector has ≥ 8 eligible members (`SIGNAL_SECTOR_MIN_MEMBERS`, owner decision Q3);
+   `Unclassified` is **never** a sector, so its members are ranked market-wide instead.
+4. **Family score** = weighted mean of available factor percentiles, with the in-family weights renormalised over the
+   factors that are not NaN. No factor is ever imputed with 0 or 50 — a missing input makes the factor missing.
+5. **Family availability**: a family counts only if ≥ 60 % of its weight is available (`SIGNAL_FAMILY_MIN_AVAILABLE`).
+   Example: a stock with no P/E and no P/B loses 30 % of the value/quality weight (0.15 × 0.30) so value/quality is
+   still available via ROE and growth; a stock with no filings at all drops the family and its 0.15.
+6. **Composite** = Σ family score × family weight / Σ available weight (weights renormalised). If less than 60 % of
+   total weight is available the score is null and the row says `insufficient_data`.
+
+| Family | Weight |
+|---|---|
+| Trend | 0.25 |
+| Momentum | 0.25 |
+| Relative strength | 0.15 |
+| Money flow | 0.10 |
+| Value / quality | 0.15 |
+| Risk | 0.10 |
+
+The same weighted mean with the *same* weights is used for every date in the backtest, and for every date in
+`score_history.json`.
+
+---
+
+## 4. Classes, hysteresis, caps
+
+| Class | Score | Meaning in the UI |
+|---|---|---|
+| `strong_bullish` | ≥ 75 | Strong bullish setup |
+| `bullish` | 60–75 | Bullish setup |
+| `neutral` | 40–60 | Neutral |
+| `bearish` | 25–40 | Bearish setup |
+| `avoid` | < 25 | Avoid |
+
+- **Hysteresis** (`apply_hysteresis`): once classified, a stock only moves when the new raw class is separated by
+  ≥ 5 score points from the boundary, **or** the new raw class has held for 2 consecutive sessions. This kills the
+  one-tick flip-flops that make a daily list useless. `days_in_signal` counts the sessions in the current class.
+- **Caps** (`apply_caps`): a stock with a *critical* warning (HALTED, FLOOR_HITS, NEGATIVE_EQUITY, TRADING_STATUS) is
+  capped at Neutral, and so is an untradeable stock. The cap never *lifts* a class, and the row records why
+  (`signal_cap`).
+- **Regime downgrade** (`downgrade_for_regime`): in a `risk-off` regime every bullish class moves down one level.
+- A class is never described as "buy" or "sell".
+
+## 5. Confidence (0–100)
+
+Confidence answers "how much of this row is actually measurable", not "how likely is it to go up":
+
+`100 × (0.40 × available family weight + 0.20 × liquidity + 0.25 × family agreement + 0.15 × regime alignment)`
+
+- **liquidity**: liquid 1.0 / illiquid 0.6 / untradeable 0.3 / unknown 0.3.
+- **agreement**: share of the available family weight whose family score sits on the same side of 50 as the composite.
+- **regime alignment**: 1.0 when the class agrees with the regime (bullish in risk-on, below-50 in risk-off), else 0.8.
+
+## 6. Setup tags (7)
+
+Setups are descriptive conjunctions computed on the latest bar, independent of the score; a stock can be `bearish`
+and show `OVERSOLD_BOUNCE` (that one is explicitly counter-trend).
+
+| Code | Label | Rule |
+|---|---|---|
+| `BREAKOUT` | Breakout | close > prior 55-session high, volume ≥ 1.5× its 20-session average, ADX above its value 5 sessions ago |
+| `PULLBACK_IN_UPTREND` | Pullback in uptrend | SMA50 > SMA200, price within 3 % of SMA20 or SMA50, RSI 40–55, 60-session return ≥ 10 %, MACD histogram improving |
+| `TREND_REVERSAL_UP` | Trend reversal up | close crossed above a rising SMA50, Supertrend flipped bullish |
+| `OVERSOLD_BOUNCE` | Oversold bounce | RSI < 30 yesterday (or yesterday's close below the lower Bollinger band), up close today on above-average volume |
+| `ACCUMULATION` | Accumulation | OBV slope > 0, MFI > 60, 20-session price change within ±3 % |
+| `NEW_52W_HIGH` | New 52-week high | close above the highest close of the **previous** 252 sessions (a flat line is not a new high) |
+| `RS_LEADER` | Relative-strength leader | 50-session relative-strength percentile ≥ 90 and close > SMA200 |
+
+## 7. Risk warnings (20 codes)
+
+| Group | Codes |
+|---|---|
+| Trend | `BREAKDOWN_SMA200`, `DEATH_CROSS`, `DRAWDOWN_DEEP` |
+| Volatility | `VOL_SPIKE` |
+| Price action | `GAP_DOWN`, `FLOOR_HITS`, `LOSING_STREAK` |
+| Money flow | `DISTRIBUTION` |
+| Liquidity | `ILLIQUID`, `ZERO_VOLUME_DAYS` |
+| Status | `HALTED`, `TRADING_STATUS` (declared, not evaluated) |
+| Earnings | `LOSS_MAKING`, `PROFIT_DECLINE`, `MARGIN_COMPRESSION` |
+| Balance sheet | `NEGATIVE_EQUITY`, `HIGH_LEVERAGE` |
+| Valuation | `EXTREME_VALUATION` |
+| Data | `STALE_FILING`, `DATA_GAP` |
+
+Severity: `critical` (caps the class), `warning`, `info`. Each rendered warning carries a number where one exists
+("Median 20-session traded value is 0 VND", "18 zero-volume sessions in the last 20", "Filing is 214 days old") so the
+page never shows an unquantified adjective. The exact thresholds are in §2 of `SIGNALS_SCAN_REPORT.md` and in
+`config.py`; the text in the UI is generated from the config value, so it cannot go stale.
+
+Two notes on thresholds, both surfaced rather than silently "fixed":
+
+- the brief's `VOL_SPIKE = 1.8` is unreachable (HV20 sits inside HV60, so the ratio is bounded by
+  √(60/20) = 1.73); the config uses **1.4**, documented in §5 of the scan report;
+- price limits (HOSE ±7 %, HNX ±10 %, UPCOM ±15 %) are config values to be *verified against current exchange rules*
+  — the UI repeats that caveat next to `FLOOR_HITS`.
+
+`DATA_GAP` is not a company problem: it means a rule for that entity type could not be evaluated (no statements, no
+equity, stale filing). It is counted separately in the summary so it never inflates the risk story.
+
+## 8. Market regime overlay
+
+`regime = risk-on` when the breadth composite ≥ 50 **and** VNINDEX > its 200-day average; `risk-off` when the
+composite < 30 **and** VNINDEX < its SMA200; otherwise `neutral`. The regime is shown in the header, is used in the
+confidence alignment term, and downgrades bullish classes by one level in `risk-off`. Regime history (last 120
+sessions) is in `summary.json`.
+
+## 9. Validation — walk-forward, honest bar
+
+`backend/signals_backtest.py` (workflow `signals_backtest.yml`) re-runs **the same engine** on every weekly rebalance
+date (last session of each ISO week), using only data available on that date, and writes
+`data/signals/validation.json`.
+
+1. **Walk-forward blocks.** History is processed in blocks of 60 rebalance dates. Each block gets the same 1,560-session
+   warm-up a live run would have, and its factor panels are dropped after ranking, so memory stays flat (this is why
+   the run fits in 2 cores / 4 GB).
+2. **No look-ahead.** Prices are sliced at the block's last date; filings are joined by `published` date; the score on
+   a date cannot see that date's future. `tests/test_signals.py` includes a truncation test that recomputes a date from
+   truncated data and asserts the identical score.
+3. **Metrics.** Per horizon (1, 5, 20, 60 sessions): mean **Spearman IC** across dates, Newey-West *t* (overlapping
+   horizons need it), decile returns d1…d10, d10 − d1 spread, the same spread net of assumed costs (15 bp per side
+   brokerage + 10 bp sell tax — assumptions, labelled as such), top-decile turnover, and a top-decile-vs-middle-decile
+   hit rate. Results are split **2010–2019** and **2020–today**; the split is fixed (`ERA_SPLIT`).
+4. **Pre-registered bar for `status = validated`** — all three, at the 20-session horizon, on 2020→today:
+   mean IC > 0, |Newey-West t| > 2, and d10 − d1 **net of costs** > 0. Anything else is
+   `Experimental – not validated`, and the page says so in a visible badge.
+5. **Warnings** are evaluated the same way: mean 20-session forward return and mean forward maximum drawdown with and
+   without each warning, so a warning that does not actually precede weaker returns is visible as such.
+6. **Groups**: IC by entity type and by liquidity tier, so a result driven only by untradeable micro-caps is obvious.
+
+### 9.4 Result of the first full run (2010-01-08 → 2026-12-10, 874 weekly dates)
+
+`data/signals/validation.json` is regenerated weekly and is the only source of the badge; the numbers below are a
+snapshot of it, kept here so the finding cannot quietly disappear from the repo.
+
+| Horizon | Mean IC 2010–2019 | Mean IC 2020→today | Net d10−d1 spread (all years) |
+|---|---|---|---|
+| 1 session | −0.011 (t −2.1) | −0.019 (t −3.1) | −0.79 % |
+| 5 sessions | −0.013 (t −2.0) | −0.044 (t −6.4) | −1.49 % |
+| 20 sessions | +0.001 (t 0.1) | **−0.056 (t −4.7)** | −3.39 % |
+| 60 sessions | +0.024 (t 1.1) | −0.051 (t −2.7) | −5.40 % |
+
+**Verdict: `experimental` — the composite fails the pre-registered bar.** The 20-session IC is essentially zero before
+2020 and clearly *negative* after it, and the highest-scoring decile underperformed the lowest by 3.0 pp over the next
+20 sessions (−3.4 pp after the assumed costs). In other words: in 2020→today, high scores have on average preceded
+*weaker* returns, not stronger. What this most likely reflects, in order of plausibility:
+
+1. **Momentum reversal in Vietnamese micro-caps.** 1,074 of the 1,516 symbols are untradeable by the 0.1 bn VND rule and
+   they dominate the cross-section. Among the 238 liquid names the same score has a *positive* IC (+0.053, t 3.9); among
+   illiquid names +0.030 (t 2.4); among untradeable names −0.049 (t −5.5). The score's sign therefore depends on the
+   liquidity tier, and the universe-wide number is negative because the untradeable tail is so large.
+2. **Short-horizon mean reversion** after the 2022 drawdown and the 2023–2026 recovery: stocks that had already run hard
+   gave back part of it over the following weeks.
+3. **Noise.** ICs of ±0.05 are small; the t-statistics are large only because 355 weekly dates with ~1,000 names is a lot
+   of correlation.
+
+That is an honest, useful answer, and it is why the tab is labelled **Experimental – not validated** rather than being
+tuned until it passes. What it does *not* justify is reversing the score and calling the mirror image "validated": that
+would be fitting the evaluation period, which §9.3 forbids.
+
+Warnings, evaluated the same way (20 sessions, all years), behave more sensibly at the tail: `LOSING_STREAK` (7+ down
+closes) is followed by −3.4 % versus +1.5 % without it and a deeper maximum drawdown (−14.5 % vs −6.8 %);
+`FLOOR_HITS` precedes a −11.6 % maximum drawdown versus −6.8 %; `DISTRIBUTION`, `PROFIT_DECLINE` and `HIGH_LEVERAGE`
+also precede weaker returns. `DRAWDOWN_DEEP`, `GAP_DOWN` and `VOL_SPIKE` precede *better* average returns — they are
+mean-reversion conditions, not selling signals, and the UI does not pretend otherwise.
+
+---
+
+## 10. Assumptions and limitations (repeated in the UI)
+
+- **Survivorship bias**: the data only contains symbols listed *today*. Delisted losers are absent, so every
+  validation number is optimistic by an unknown amount. The page says this next to the validation badge.
+- **Filing dates are assumed** (period end + a regulatory deadline, `PUBLISH_LAG_DAYS`); the source does not provide a
+  publication timestamp. Point-in-time fundamentals are therefore right to within days, sometimes weeks.
+- **Share counts are approximated** from contributed capital ÷ 10,000 VND par value and held constant; market cap
+  therefore uses today's share count with adjusted prices. Historical P/E and P/B are indicative.
+- **Prices are adjusted** for splits and dividends; the adjustment is re-applied retroactively when a new corporate
+  action appears, which changes the past. `collect_data.py` re-checks a 15-day overlap for this reason.
+- **Sector membership** comes from the current index classification; history uses today's sectors.
+- **Breadth input** for the regime is the existing market-breadth composite, whose own caveats (equal weighting,
+  current constituents) apply.
+- **Costs** (15 bp per side + 10 bp sell tax) are assumptions; slippage is not modelled.
+- **Vietnam microstructure**: price limits per exchange (config, verify), no retail short selling (bearish = avoid),
+  T+2 settlement and daily limit bands make some signals untradeable in practice.
+- **Missing data is never fabricated**: no forward-fill, no zero-imputation; the page shows "–" and a `DATA_GAP` note.
+
+## 11. Outputs
+
+| File | Content | Size guard |
+|---|---|---|
+| `data/signals/snapshot.json` | one row per symbol, all subscores, drivers, warnings, setups, data quality, plus `method` | ~2.3 MB |
+| `data/signals/summary.json` | counts, coverage, warning totals, sector heat, top opportunities/risks, regime history | small |
+| `data/signals/changes.json` | new bullish, upgrades, downgrades, new critical warnings vs the previous session | small |
+| `data/signals/score_history.json` | 120 sessions of integer scores (−1 = not available) for the sparklines | small |
+| `data/signals/validation.json` | §9 metrics, status, limitations | small |
+
+All five are written through `store.write_if_changed` (atomic, NaN → null, sorted keys): a re-run with unchanged input
+produces byte-identical files and therefore no commit. `as_of` is the only date in the payload; there are no
+timestamps, so the output never depends on when the job ran.
+
+## 12. Wiring
+
+`daily_update.yml`: collect → indicators → breadth → valuation → signals → commit. `fundamentals.yml` re-runs signals
+after it updates statements, so a new quarter is reflected the same day. The signals step is **fail-soft**: it is
+wrapped so a failure leaves the previous JSON in place and the workflow reports a warning instead of failing the data
+run (the site keeps working on yesterday's snapshot).
+
+## 13. Open questions for the owner
+
+1. Confirm the ILLIQUID threshold (currently 1.0 bn VND ADV20, from the Phase 0 answer) and whether untradeable stocks
+   should be hidden entirely rather than capped at Neutral.
+2. Should `Signal Analysis` be limited to the HOSE/HNX universe? 805 UPCOM names are mostly untradeable and consume
+   most of the "Neutral" bucket.
+3. Sector history and sector index mapping: is the current ICB-style classification acceptable for 2010–2015, where it
+   is applied retrospectively?
+4. Is the 20-session horizon the right headline for the validation badge, or should the page show all four horizons?
