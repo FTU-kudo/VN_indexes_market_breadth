@@ -28,7 +28,8 @@ components/market-analysis/indicators/IndicatorGauge.tsx components/market-analy
 components/market-analysis/indicators/IndicatorMethodology.tsx
 components/market-analysis/indicators/IndicatorStatus.tsx
 components/market-analysis/indicators/IndicatorFormulaPanel.tsx
-app/signals/page.tsx components/signals/SignalDrawer.tsx components/signals/SignalMethodology.tsx lib/signals.ts""".split()
+app/signals/page.tsx components/signals/SignalDrawer.tsx components/signals/SignalMethodology.tsx
+components/signals/SignalPulse.tsx lib/signals.ts""".split()
 IMPORT = re.compile(r"""(?:from|import)\s*\(?\s*["']((?:@/|\./|\.\./)[^"']+)["']""")
 PATH_COMMENT = re.compile(r"^(?://|#)\s+((?:frontend|backend|tests|tools|\.github)/\S+)\s*$")
 

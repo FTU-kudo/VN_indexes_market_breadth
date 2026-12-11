@@ -3,6 +3,7 @@
 import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronDown, ChevronUp, Columns3, Minus, Search, X } from "lucide-react";
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import LineChart, { Ser } from "@/components/LineChart";
+import SignalPulse from "@/components/signals/SignalPulse";
 import Sparkline from "@/components/Sparkline";
 import { useTheme } from "@/components/ThemeProvider";
 import { Page } from "@/components/Ui";
@@ -259,6 +260,9 @@ export default function Overview() {
           )}
         </section>
       )}
+
+      {/* Signal Analysis: one-glance summary, links into the tab with the matching filter */}
+      <SignalPulse />
 
       {/* Controls + Table */}
       <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950 shadow-sm">

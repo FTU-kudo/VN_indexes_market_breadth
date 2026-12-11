@@ -2,7 +2,7 @@
 "use client";
 import { AlertTriangle, ArrowDownWideNarrow, Download, FlaskConical, Info, Search, ShieldCheck, TrendingUp, X } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Sparkline from "@/components/Sparkline";
 import SignalDrawer from "@/components/signals/SignalDrawer";
 import SignalMethodology from "@/components/signals/SignalMethodology";
@@ -45,6 +45,21 @@ export default function SignalsPage() {
   const [liq, setLiq] = useState("");
   const [sort, setSort] = useState<{ k: SortKey; dir: 1 | -1 }>({ k: "score", dir: -1 });
   const [page, setPage] = useState(0);
+
+  // Deep links from the Overview strip and the KPI cards: /signals?class=bullish or /signals?q=FPT. Read from
+  // window.location in an effect rather than useSearchParams, so the route stays statically rendered.
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const c = p.get("class");
+    if (c && CLASSES.includes(c as SignalClass)) setCls(c);
+    const setupParam = p.get("setup");
+    if (setupParam) setSetup(setupParam);
+    const warningParam = p.get("warning");
+    if (warningParam) setWarning(warningParam);
+    const qParam = p.get("q");
+    if (qParam) setQ(qParam.toUpperCase());
+    if (p.get("tab") === "risks") setTab("risks");
+  }, []);
 
   const rows = useMemo(() => (snap.data?.rows ?? []).filter((r) => r.score !== null), [snap.data]);
   const bySymbol = useMemo(() => new Map(rows.map((r) => [r.symbol, r])), [rows]);

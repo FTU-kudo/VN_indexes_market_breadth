@@ -87,6 +87,10 @@ Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the 
   not moved afterwards.
 - **Known biases**, repeated in the UI: survivorship (only symbols listed today exist), assumed filing dates, approximate
   share counts, adjusted price history, current sector membership. None of it is investment advice.
+- **Where to find it**: the Overview page carries a one-glance strip (class distribution bar, regime, validation badge,
+  the strongest setups and the biggest risk flags) whose chips link straight into the tab with the filter applied
+  (`/signals?class=bullish`, `/signals?q=FPT`). That strip reads only `summary.json` + `validation.json` (~46 KB), so the
+  landing page stays light, and it renders nothing if the signals step has not produced a snapshot yet.
 
 ## Indicator reference (all causal; verified by a truncation test that compares every column)
 SMA/EMA 5,10,20,50,100,200 (EMA `adjust=False`, first value after n bars) · RSI 6/9/14/21 (Wilder, α=1/n) · MACD 12/26/9 · Stochastic %K14/%D3 · Williams %R 14 · ROC 12 · ADX/DI± 14 (Wilder) · Parabolic SAR (0.02/0.02/0.2) · Supertrend (ATR 10, ×3) · Ichimoku 9/26/52 (cloud shown at its plotted date, i.e. shifted +26; Chikou span omitted because it needs future data) · ATR 14 · Bollinger 20,2 (population σ), %B, width · historical volatility 20/60 (log returns, ×√252, %) · drawdown from running peak and 252-bar max drawdown · OBV · volume SMA 10/20/50 and ratio to SMA20 · MFI 14 · accumulation/distribution line · performance 5/10/20/50/100/200 bars · relative strength = stock performance − VNINDEX performance (percentage points) plus `rs_ratio` = close / VNINDEX close. OBV, A/D line and the running-peak drawdown depend on the series start (2020-01-02 or IPO date).
