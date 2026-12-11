@@ -55,8 +55,25 @@ MIN_COVERAGE = 0.30             # a group statistic needs valid values for at le
 STALE_FILING_DAYS = 150           # snapshot flag: latest filing is older than a normal quarterly cycle
 
 # ---- Fundamentals (Yuanta -> Vietstock financial statements) ----
-URL_FIN_REPORT = "https://ysradarapi.yuanta.com.vn/api/v3/vietstock/financial_statement/report"
+# The statements API moved onto the main ysradar host; the old ysradarapi host no longer resolves (every request
+# timed out and the Fundamentals workflow produced nothing). Same path, same parameters.
+URL_FIN_REPORT = f"{BASE}/api/v3/vietstock/financial_statement/report"
+# The API caps one response at 6 quarters whatever page_size asks for (measured: 10, 20 and 40 all return 6), so a
+# page is 6 and the walk re-anchors from there. 2010 -> today is 67 quarters = 12 requests per report.
+FUND_PAGE_SIZE = 6
+# report_type=BCTT ("Báo cáo tài chính") also exists, but it is a condensed dashboard view — 20 balance-sheet lines
+# instead of 143, 14 income-statement lines instead of 25, no cash flow at all — so the four full reports are requested
+# separately. BCTT is still parsed correctly (each block is tagged from its own name) in case the API is probed with it.
+FUND_REPORT_ALL = "BCTT"
 FUND_REPORTS = ["KQKD", "CDKT", "LCTT", "CSTC"]   # income, balance sheet, cash flow, ratios (all stored for display; P/E and P/B use only KQKD + CDKT)
+# Component labels the API uses per block (Vietnamese and English). One report_type can return several blocks: cash flow
+# comes back as "CashFlow Indirect" + "CashFlow Direct", ratios as ten separate blocks, BCTT as one block per statement.
+FUND_COMPONENT_TYPES = {
+    "kết quả kinh doanh": "KQKD", "income statement": "KQKD", "results of operations": "KQKD",
+    "cân đối kế toán": "CDKT", "balance sheet": "CDKT", "financial position": "CDKT",
+    "lưu chuyển tiền tệ": "LCTT", "cash flow": "LCTT", "cash flows": "LCTT", "cashflow": "LCTT",
+    "chỉ số tài chính": "CSTC", "financial ratios": "CSTC", "ratios": "CSTC",
+}
 FUND_FLOOR_YEAR = 2009            # statements floor; one year before START_DATE so TTM earnings can exist from the first 2010 trading days
 FUND_MAX_BATCHES = 16             # each request returns 5 quarters -> up to 80 quarters (2009Q1..2026Q4 is 72)
 FUND_UNIT = 1_000_000             # request unit: statement values come back in VND million

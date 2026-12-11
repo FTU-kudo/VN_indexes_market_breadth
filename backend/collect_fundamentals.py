@@ -1,9 +1,15 @@
 # backend/collect_fundamentals.py
-"""Download quarterly statements (income statement + balance sheet) for every stock and store the valuation inputs.
+"""Download quarterly statements (income statement, balance sheet, cash flow, ratios) and store the valuation inputs.
 
   python -m backend.collect_fundamentals                 # incremental: only stocks missing the expected latest quarter
-  python -m backend.collect_fundamentals --full          # re-download history back to FUND_FLOOR_YEAR
+  python -m backend.collect_fundamentals --full          # walk history back to FUND_FLOOR_YEAR (2009 -> covers 2010)
+  python -m backend.collect_fundamentals --full --offset 400 --limit 400   # one slice of a long backfill
   python -m backend.collect_fundamentals --symbols ANV,VCB
+  python -m backend.collect_fundamentals --rebuild-only  # no downloads: re-derive the inputs from stored statements
+
+Each report is walked separately with 6-quarter pages (the API caps a page at 6 whatever page_size asks for), so a
+full history is 12 requests per report and 48 per stock. A `--full` run resumes: a stock already at the floor is only
+refreshed.
 
 Output per stock: data/fundamentals/<SYM>.json (schema documented in backend/valuation.py), money in VND.
 Not in the API, so assumed: filing date (period end + regulatory deadline), shares (= contributed capital / par value).
@@ -21,7 +27,8 @@ from datetime import date, timedelta
 
 from . import config as C
 from .field_map import diagnose, pick
-from .fundamentals_api import FundamentalsClient, assumed_publish, expected_latest_quarter, sane_period_end, walk_back
+from .fundamentals_api import (FundamentalsClient, assumed_publish, expected_latest_quarter, sane_period_end,
+                               walk_back)
 from .statements import build_statements, merge_statements, statements_to_rows
 from .store import read_json, update_status, utc_now_iso, write_if_changed
 from .universe import load_universe
@@ -98,6 +105,23 @@ def looks_cumulative(quarters: list[dict]) -> bool:
 SAMPLE_SYMBOLS = ["VIC", "VCB", "SSI", "ANV", "HPG", "FPT", "VNM", "BVH"]   # shown in Data monitor -> Field matching
 
 
+def history_floor(stmt: dict | None) -> int | None:
+    """Oldest year actually stored for a symbol (None when nothing is stored)."""
+    years = [p.get("y") for p in (stmt or {}).get("periods") or [] if isinstance(p.get("y"), int)]
+    return min(years) if years else None
+
+
+def history_complete(stmt: dict | None, floor_year: int | None = None) -> bool:
+    """True when the stored history already reaches (close to) the requested floor year.
+
+    A resumed `--full` backfill uses this to skip stocks that were finished in an earlier slice instead of
+    downloading twenty years again: 1,516 stocks x 15 windows is several hours, so the job has to be restartable.
+    """
+    floor = C.FUND_FLOOR_YEAR if floor_year is None else floor_year
+    first = history_floor(stmt)
+    return first is not None and first <= floor + 1
+
+
 def floor_marker() -> int | None:
     m = read_json(C.DATA / "monitor" / "history_start.json", {}) or {}
     return m.get("fundamentals_floor_year")
@@ -145,19 +169,23 @@ def sync_symbol(client, sym: str, today: date, full: bool = False, checked: dict
         expected = expected_latest_quarter(today)
         have = max(((int(q["period_end"][:4]), (int(q["period_end"][5:7]) - 1) // 3 + 1) for q in quarters
                     if q.get("net_income_parent") is not None), default=None)
-        if not full and have and have >= expected and stmt_path.exists():
+        stmt = read_json(stmt_path) or {}
+        deep = full and not history_complete(stmt)
+        if have and have >= expected and stmt_path.exists() and not deep:
             return Result(sym, "up_to_date")
         last_check = (checked or {}).get(sym)
         # throttle repeat requests only for stocks that already have statements (a missing statements file always downloads)
         if not full and stmt_path.exists() and last_check and (today - date.fromisoformat(last_check)).days < C.FUND_RECHECK_DAYS:
             return Result(sym, "skipped_recent")
-        deep = full or not stmt_path.exists()
+        # The four full reports (income statement, balance sheet, cash flow, ratios) are requested separately: the
+        # all-in-one BCTT report type is a condensed view without the cash flow and most balance-sheet lines.
+        max_batches = None if (deep or not stmt_path.exists()) else 1
         rows: list[dict] = []
         for rtype in C.FUND_REPORTS:
-            rows += walk_back(client, sym, rtype, expected) if deep else walk_back(client, sym, rtype, expected, max_batches=1)
+            rows += walk_back(client, sym, rtype, expected, max_batches=max_batches)
         if not rows:
             return Result(sym, "empty")
-        stmt = merge_statements(read_json(stmt_path) or {}, build_statements(rows))
+        stmt = merge_statements(stmt, build_statements(rows))
         changed = write_if_changed(stmt_path, {"symbol": sym, "unit": "VND million (ratios as provided)", **stmt})
         missing = rebuild_symbol(sym, stmt)
         return Result(sym, "updated" if changed else "unchanged", missing=missing)
@@ -193,6 +221,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--symbols", default="")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--limit", type=int, default=0, help="first N symbols only (trial runs)")
+    ap.add_argument("--offset", type=int, default=0,
+                    help="skip the first N symbols: lets a long --full backfill run in slices that each commit")
     ap.add_argument("--rebuild-only", action="store_true", help="no downloads: rebuild fundamentals from stored statements")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
@@ -202,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.symbols:
         want = {s.strip().upper() for s in args.symbols.split(",") if s.strip()}
         syms = [s for s in syms if s in want] or sorted(want)
+    if args.offset:
+        syms = syms[args.offset:]
     if args.limit:
         syms = syms[: args.limit]
     if not syms:
@@ -243,7 +275,10 @@ def main(argv: list[str] | None = None) -> int:
     update_status({"fundamentals": {"universe": len(syms), **dict(cnt), "missing_fields": dict(miss), "rebuild": info,
                                     "suspect_cumulative": suspect, "failed_list": fails[:100]}})
     ok = cnt["updated"] + cnt["unchanged"] + cnt["up_to_date"] + cnt["skipped_recent"]
-    if args.full and not args.symbols and not args.limit and cnt["failed"] <= 0.05 * max(len(syms), 1):
+    # The floor marker means "every stock has been walked back to FUND_FLOOR_YEAR", so a sliced or limited run must
+    # never set it. Without it the next incremental run stays incremental instead of re-downloading the world.
+    if (args.full and not args.symbols and not args.limit and not args.offset
+            and cnt["failed"] <= 0.05 * max(len(syms), 1)):
         mark_floor()
     if ok == 0:
         return 2

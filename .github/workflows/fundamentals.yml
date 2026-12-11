@@ -3,13 +3,19 @@ name: Fundamentals update
 
 on:
   schedule:
-    - cron: "0 12 * * 1-5"      # 19:00 Vietnam time, Mon-Fri; most runs find nothing new and commit nothing
+    # Every day at 19:00 Vietnam time. Most runs find nothing new and commit nothing (every write is diffed), so this
+    # only costs a few minutes; a new quarter is picked up within a day of being filed.
+    - cron: "0 12 * * *"
   workflow_dispatch:
     inputs:
       full:
-        description: "Re-download full statement history (use for the first run)"
+        description: "Walk the whole history back to 2009 (use for the first run or after a long gap)"
         type: boolean
         default: false
+      offset:
+        description: "Skip the first N stocks: run a long backfill in slices (each slice commits its own data)"
+        type: string
+        default: "0"
       symbols:
         description: "Optional comma-separated subset, e.g. ANV,VCB (empty = all stocks)"
         type: string
@@ -49,12 +55,14 @@ jobs:
           FULL: ${{ inputs.full }}
           SYMBOLS: ${{ inputs.symbols }}
           LIMIT: ${{ inputs.limit }}
+          OFFSET: ${{ inputs.offset }}
           REBUILD: ${{ inputs.rebuild_only }}
         run: |
           ARGS=""
           [ "$FULL" = "true" ] && ARGS="$ARGS --full"
           [ -n "$SYMBOLS" ] && ARGS="$ARGS --symbols $SYMBOLS"
           [ -n "$LIMIT" ] && [ "$LIMIT" != "0" ] && ARGS="$ARGS --limit $LIMIT"
+          [ -n "$OFFSET" ] && [ "$OFFSET" != "0" ] && ARGS="$ARGS --offset $OFFSET"
           [ "$REBUILD" = "true" ] && ARGS="$ARGS --rebuild-only"
           set +e
           python -m backend.collect_fundamentals $ARGS
@@ -64,15 +72,21 @@ jobs:
           if [ "$rc" -ge 2 ]; then exit "$rc"; fi
           exit 0
 
+      # The collector writes data/statements/<SYM>.json as it goes, so even a failed run leaves usable history.
       - run: python -m backend.calculate_valuation
+        if: steps.collect.outputs.rc == '0'
       # A new quarter changes the value/quality family, so the signal snapshot is rebuilt straight away.
       - name: Signals (Signal Analysis tab)
+        if: steps.collect.outputs.rc == '0'
         continue-on-error: true
         run: python -m backend.calculate_signals
       - run: python -m backend.history_coverage   # actual start year of prices, statements and valuation
+        if: steps.collect.outputs.rc == '0'
       - run: python -m backend.era_compare        # before / after 2020 comparison with generated highlights
+        if: steps.collect.outputs.rc == '0'
 
       - name: Commit and push (only if something changed)
+        if: always()        # a long backfill that times out or half-fails must still keep what it downloaded
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

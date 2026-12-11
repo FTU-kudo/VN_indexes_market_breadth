@@ -114,10 +114,46 @@ def _date(v) -> date | None:
 
 
 # ---------------------------------------------------------------- parsing
+def component_type(comp: dict, default: str) -> str:
+    """Component code (KQKD/CDKT/LCTT/CSTC) for one block of a BCTT response; `default` when the label is unknown.
+
+    A BCTT ("Báo cáo tài chính") response carries every statement at once. The storage schema — and the valuation
+    field matcher — are keyed by report type, so each block has to be tagged with its own code instead of the code
+    that was requested.
+    """
+    for key in ("report_component_name_en", "report_component_name"):
+        name = str(comp.get(key) or "").strip().lower()
+        if not name:
+            continue
+        hit = C.FUND_COMPONENT_TYPES.get(name)
+        if hit:
+            return hit
+        for label, code in C.FUND_COMPONENT_TYPES.items():     # "Income statement (KQKD)" style labels
+            if label in name:
+                return code
+    return default
+
+
+def is_consolidated(period: dict) -> bool:
+    """True unless the period explicitly says it is the separate (parent-only) statement."""
+    en = str(period.get("united_en") or "").strip().lower()
+    vi = str(period.get("united") or "").strip().lower()
+    if en:
+        return en.startswith("consolidated")
+    if vi:
+        return "hợp nhất" in vi
+    return True
+
+
 def parse_report(resp: dict, report_type: str) -> list[dict]:
-    """Long rows: one per (period, line item). Missing values stay None."""
+    """Long rows: one per (period, line item). Missing values stay None.
+
+    `report_type` is the code that was requested. With BCTT each row is re-tagged from its own component, so the
+    stored statements keep the KQKD/CDKT/LCTT/CSTC buckets the rest of the app reads.
+    """
     periods = ((resp or {}).get("title") or {}).get("data") or []
-    meta = []
+    meta: list[dict | None] = []
+    by_period: dict[tuple[int, int], int] = {}
     for p in periods:
         term = str(p.get("term_code", ""))
         if not (term.startswith("Q") and term[1:].isdigit()) or not str(p.get("year_period", "")).isdigit():
@@ -125,17 +161,29 @@ def parse_report(resp: dict, report_type: str) -> list[dict]:
             continue
         y, q = int(p["year_period"]), int(term[1:])
         pub = next((_date(v) for k, v in p.items() if any(t in k.lower() for t in _PUB_KEYS) and _date(v)), None)
-        meta.append({"year": y, "term": q, "period_end": sane_period_end(y, q, parse_date(p.get("period_end"))),
-                     "published": pub, "audited": p.get("audited_status_en")})
+        m = {"year": y, "term": q, "period_end": sane_period_end(y, q, parse_date(p.get("period_end"))),
+             "published": pub, "audited": p.get("audited_status_en")}
+        idx = len(meta)
+        meta.append(m)
+        # The same quarter can come back twice (consolidated + separate). Keep the consolidated column and blank the
+        # other one, otherwise the two bases would overwrite each other in the stored series.
+        prev = by_period.get((y, q))
+        if prev is None:
+            by_period[(y, q)] = idx
+        else:
+            keep, drop = (prev, idx) if is_consolidated(periods[prev]) or not is_consolidated(p) else (idx, prev)
+            by_period[(y, q)] = keep
+            meta[drop] = None
     rows = []
     for comp in (resp or {}).get("detail") or []:
+        rtype = component_type(comp, report_type)
         for item in comp.get("data") or []:
             vals = item.get("value") or []
             for i, m in enumerate(meta):
                 if m is None:
                     continue
                 v = pd.to_numeric(vals[i], errors="coerce") if i < len(vals) else None
-                rows.append({**m, "report_type": report_type, "component": comp.get("report_component_name_en"),
+                rows.append({**m, "report_type": rtype, "component": comp.get("report_component_name_en"),
                              "norm_id": item.get("norm_id"), "name_vi": item.get("field_name"), "name_en": item.get("field_name_en"),
                              "value": None if v is None or pd.isna(v) else float(v)})
     return rows
@@ -145,7 +193,7 @@ def parse_report(resp: dict, report_type: str) -> list[dict]:
 class FundamentalsClient(YuantaClient):
     def report(self, stock: str, report_type: str, year: int, q: int) -> dict:
         js = self._get(C.URL_FIN_REPORT, {
-            "lang": "vi", "page_index": 1, "page_size": 5, "report_term_type": 2, "report_type": report_type,
+            "lang": "vi", "page_index": 1, "page_size": C.FUND_PAGE_SIZE, "report_term_type": 2, "report_type": report_type,
             "stock_code": stock, "term_code": f"Q{q}", "unit": C.FUND_UNIT, "year_period": year})
         if not isinstance(js, dict) or not js.get("success"):
             raise YuantaAPIError(f"{report_type} {stock} {year}Q{q}: {str(js)[:200]}")

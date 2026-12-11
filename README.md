@@ -6,7 +6,7 @@ No database: **the repository is the data store**; GitHub Actions is the schedul
 ```
 backend/   yuanta_api.py  collect_data.py  calculate_indicators.py  calculate_breadth.py  validate_data.py  indicators.py  store.py  config.py
            signals.py  calculate_signals.py  signals_backtest.py      (Signal Analysis tab, see docs/SIGNALS.md)
-tests/     29 pytest tests (API parsing, timestamps, indicators incl. no-look-ahead, breadth, incremental sync)
+tests/     132 pytest tests (API parsing, timestamps, indicators incl. no-look-ahead, breadth, incremental sync)
 data/      written by the workflows (see "Data layout")
 frontend/  Next.js 14 + TypeScript + Tailwind + lightweight-charts
 .github/workflows/  daily_update.yml  fundamentals.yml  signals_backtest.yml  manual_backfill.yml  check_frontend.yml
@@ -95,8 +95,62 @@ Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the 
 ## Indicator reference (all causal; verified by a truncation test that compares every column)
 SMA/EMA 5,10,20,50,100,200 (EMA `adjust=False`, first value after n bars) · RSI 6/9/14/21 (Wilder, α=1/n) · MACD 12/26/9 · Stochastic %K14/%D3 · Williams %R 14 · ROC 12 · ADX/DI± 14 (Wilder) · Parabolic SAR (0.02/0.02/0.2) · Supertrend (ATR 10, ×3) · Ichimoku 9/26/52 (cloud shown at its plotted date, i.e. shifted +26; Chikou span omitted because it needs future data) · ATR 14 · Bollinger 20,2 (population σ), %B, width · historical volatility 20/60 (log returns, ×√252, %) · drawdown from running peak and 252-bar max drawdown · OBV · volume SMA 10/20/50 and ratio to SMA20 · MFI 14 · accumulation/distribution line · performance 5/10/20/50/100/200 bars · relative strength = stock performance − VNINDEX performance (percentage points) plus `rs_ratio` = close / VNINDEX close. OBV, A/D line and the running-peak drawdown depend on the series start (2020-01-02 or IPO date).
 
+## Financial statements (Yuanta → Vietstock)
+
+`backend/collect_fundamentals.py` walks every stock's statements backwards in six-quarter pages and stores them in
+`data/statements/<SYM>.json` (line items per report + the period index), then `backend/statements.py` → `build_quarters`
+turns the four reports into one row per quarter (revenue, profit, equity, charter capital, shares) and
+`backend/calculate_valuation.py` turns those into trailing P/E, P/B and the peer percentiles on the dashboard.
+
+**What changed in December 2026.** Yuanta moved the statements API to
+`https://ysradar.yuanta.com.vn/api/v3/vietstock/financial_statement/report` — same path and parameters, but on the
+main `ysradar` host; the old `ysradarapi.yuanta.com.vn` host stopped answering, which is why the Fundamentals workflow
+spent hours in `ConnectTimeoutError` retries and collected nothing. Probing the new endpoint from a GitHub runner (the
+build sandbox cannot reach Yuanta, so the check runs as a throw-away workflow on a GitHub runner) settled three things:
+
+- **`page_size` is capped at 6 quarters**, whatever it asks for (`5, 10, 20, 40` return `5, 6, 6, 6`), and `page_index`
+  walks backwards. A page is therefore 6 quarters and `walk_back` re-anchors one quarter before the oldest period it
+  received: 2010 → 2026 is **12 requests per report, 48 per stock** (measured: two full 2010→2026 walks in 14 s).
+- **`report_type=BCTT` is a condensed dashboard view, not the full statements**: for BSR and HPG it returns 14 income
+  statement lines (vs 25), 20 balance-sheet lines (vs 143), no cash flow at all and 12 ratio lines (vs ten ratio blocks).
+  The stored statements therefore stay on the four full reports `KQKD`/`CDKT`/`LCTT`/`CSTC`. `parse_report` still tags
+  each block from its own `report_component_name(_en)` (`FUND_COMPONENT_TYPES`), because a single report can answer with
+  several blocks — cash flow arrives as `CashFlow Indirect` + `CashFlow Direct`, ratios as ten blocks.
+- **The response carries no filing/publish date** (only `year_period`, `term_code`, `period_begin`/`period_end` as
+  `YYYYMM` ints and the `united`/`audited_status` flags). The quarter end is derived from `(year, term)` and the publish
+  date is assumed (`PUBLISH_LAG_DAYS`), so P/E at a past date uses the filing lag, not the real filing. When the same
+  quarter arrives twice (consolidated and parent-only), the consolidated column is kept. `null` values are preserved and
+  never erase a stored number.
+
+**History from 01/01/2010.** `FUND_FLOOR_YEAR = 2009` walks back through 2009Q1 so the first quarters of 2010 are
+complete; `FUND_MAX_BATCHES = 16` (≈ 96 quarters at 6 per page) is the hard stop. The live walk returns 2010Q1 as the
+oldest quarter for HPG/VNM and 2016Q3 for BSR (its listing date), so the API's own floor is respected. A `--full` run is
+resumable: a stock whose stored history already reaches the floor is only refreshed, and `--offset/--limit` run the
+universe in slices so each slice can finish and commit (`Fundamentals update` → *Run workflow*, `full=true`,
+`offset=0,500,1000,1500`). On disk today: 1,319 of the 1,516 equities have a statements file, 618 of them start in 2010
+and 1,106 already carry 2026Q3 — the first full run adds the missing symbols.
+
+**Schedule.** `Fundamentals update` now runs every day at 19:00 Vietnam time (most days commit nothing — every file is
+diffed before it is written) and `Daily update` (prices) runs Mon–Fri at 16:00, 17:30 and 20:00 Vietnam time. Both are
+serialised by the same `concurrency` group, so the statement job never rewrites the data a price job is pushing. A run
+that copies some stocks and fails others still commits what it downloaded and then fails the job with the failed list in
+`data/monitor/status.json`.
+
+**What was verified on the live API** (from a GitHub runner; the build sandbox has no route to Yuanta): the host
+answers and redirects through Yuanta's `jskey` challenge, `BCTT`/`KQKD`/`CDKT`/`LCTT`/`CSTC` all respond, a full walk of
+HPG and VNM returned 67 quarters (2010Q1 → 2026Q3) in 15 requests each before the page size was raised, BSR returned its
+38 quarters from 2016Q3, and the collector rebuilt HPG/VNM/BSR into 38–67 valuation quarters with no missing field —
+HPG came out at P/E 6.21 and P/B 1.15, values consistent with the stored history. Still untested: rate limits at 1,516
+stocks (concurrency is 6 workers with back-off; lower `MAX_WORKERS` if 429s appear) and whether a handful of listings
+answer with the parent-only statement only. `data/monitor/status.json → fundamentals` reports per-stock status, and
+`python -m backend.discover_fields --symbols BSR,VCB` prints, per stock, which line item each valuation field matched and
+every period key the API returns.
+
 ## Operations
 - Re-run after a bad day: Actions → *Manual backfill* (optionally `symbols=VIC,VHM`, `full=true`).
+- Financial statements: Actions → *Fundamentals update* (`full=true` for the 2010→now walk, `offset=N` to run it
+  in slices, `symbols=BSR,VCB` for a spot check, `rebuild_only=true` to re-derive P/E inputs from stored statements
+  without a single download).
 - Pipeline order: universe → incremental OHLCV → indicators → breadth → valuation → **signals** (fail-soft) → validate → commit. Validation failures (VNINDEX missing/stale > 14 days, > 5% of series with errors, missing derived files) block the commit step.
 - Partial collection failures do not discard successful symbols; the job still ends red if the benchmark failed or > 20% of requests failed.
 - Runs are serialised by a `concurrency` group; reruns are idempotent (files are rewritten only when bytes change, writes are atomic).
