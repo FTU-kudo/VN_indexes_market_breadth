@@ -1,0 +1,216 @@
+// frontend/lib/signals.ts
+/** Types and presentation helpers for the Signal Analysis tab. No data fetching here (see lib/data.ts). */
+
+export type SignalClass = "strong_bullish" | "bullish" | "neutral" | "bearish" | "avoid";
+export type Severity = "critical" | "warning" | "info";
+
+export type SignalWarning = { code: string; severity: Severity; text: string; value?: number | null };
+export type SignalDriver = { factor: string; family: string; percentile: number | null; contribution: number | null };
+
+export type SignalRow = {
+  symbol: string;
+  exchange: string;
+  sector: string;
+  group: string;
+  entity_type: string;
+  close: number | null;
+  chg_pct: number | null;
+  adv20_vnd: number | null;
+  score: number | null;
+  signal: SignalClass | null;
+  confidence: number | null;
+  days_in_signal: number | null;
+  sub: Record<string, number | null>;
+  setups: string[];
+  warnings: SignalWarning[];
+  drivers: SignalDriver[];
+  excluded_reason?: string | null;
+  signal_cap?: string | null;
+  rank?: number | null;
+  data_quality?: {
+    bars?: number | null;
+    first_bar?: string | null;
+    filing_age_days?: number | null;
+    liquidity?: string | null;
+    has_fundamentals?: boolean | null;
+    sector_ranked?: boolean | null;
+    bars_in_window?: number | null;
+    completeness?: number | null;
+    entity_evidence?: string[];
+  };
+};
+
+export type FactorDoc = { name: string; family: string; direction: number; weight: number; label: string; definition: string };
+
+export type SignalMethod = {
+  version: string;
+  family_weights: Record<string, number>;
+  family_min_available: number;
+  min_total_weight: number;
+  class_thresholds: Record<string, number>;
+  hysteresis: { margin_points: number; sessions: number };
+  liquidity: { min_adv_vnd: number; untradeable_adv_vnd: number; zero_volume_days: number };
+  eligibility: { min_bars_full: number; min_bars_technical: number; halted_sessions: number };
+  price_limits: Record<string, number>;
+  price_limits_note: string;
+  warnings: Record<string, { severity: Severity; group: string; text: string }>;
+  setups: Record<string, { label: string; text: string }>;
+  entity_weights: Record<string, Record<string, number>>;
+  factors: FactorDoc[];
+  validation: { horizons: number[]; costs_bps: { brokerage_per_side: number; sell_tax: number } };
+  notes: string[];
+};
+
+export type SignalSnapshot = {
+  as_of: string;
+  method_version: string;
+  regime: { state: string; vnindex_vs_sma200: number | null; breadth_composite: number | null };
+  universe: { total: number; eligible: number; excluded: Record<string, number> };
+  method: SignalMethod;
+  rows: SignalRow[];
+};
+
+export type SectorHeat = { sector: string; n: number; n_scored: number; median_score: number | null; pct_bullish: number | null; pct_critical: number | null };
+export type PickRow = Pick<SignalRow, "symbol" | "exchange" | "sector" | "entity_type" | "score" | "signal" | "confidence" | "setups" | "adv20_vnd" | "close" | "chg_pct" | "warnings"> & { drivers: string[] };
+
+export type SignalSummary = {
+  as_of: string;
+  method_version: string;
+  counts: Record<string, number>;
+  coverage: { total: number; eligible: number; excluded: Record<string, number>; illiquid: number; untradeable: number };
+  warnings: { by_code: Record<string, number>; by_severity: Record<string, number>; stocks_with_critical: number };
+  sector_heat: SectorHeat[];
+  opportunities: PickRow[];
+  risks: PickRow[];
+  regime_history: { date: string; state: string }[];
+};
+
+export type SignalChanges = {
+  as_of: string;
+  previous_session: string | null;
+  new_bullish: { symbol: string; from: string; to: string; score: number }[];
+  upgrades: { symbol: string; from: string; to: string; score: number }[];
+  downgrades: { symbol: string; from: string; to: string; score: number }[];
+  new_critical: { symbol: string; code: string; text: string }[];
+};
+
+export type ScoreHistory = { as_of: string; dates: string[]; symbols: string[]; scores: (number | null)[][] };
+
+export type EraStats = { mean: number | null; n: number; from: string | null; to: string | null; t_stat_nw?: number | null };
+export type HorizonResult = {
+  horizon_sessions: number;
+  ic: { all: EraStats; pre_2020: EraStats; post_2020: EraStats };
+  deciles: {
+    deciles: Record<string, number>;
+    n_dates: number;
+    spread_d10_d1?: number;
+    spread_net_of_costs?: number;
+    hit_rate_top_decile_beats_mid?: number | null;
+    turnover_top_decile?: number | null;
+  };
+};
+
+export type SignalValidation = {
+  as_of: string;
+  method_version: string;
+  status: "validated" | "experimental";
+  status_note: string;
+  period: { from: string; to: string; rebalance: string; n_rebalance_dates: number; era_split: string };
+  universe: { symbols: number; entity_types: Record<string, number>; mean_names_per_date: number | null };
+  costs: { brokerage_per_side_bps: number; sell_tax_bps: number; note: string };
+  horizons: Record<string, HorizonResult>;
+  by_entity_type_20d: Record<string, { n_names: number; n_dates: number; mean_ic: number | null; t_stat_nw: number | null }>;
+  by_liquidity_20d: Record<string, { n_names: number; n_dates: number; mean_ic: number | null; t_stat_nw: number | null }>;
+  warnings_20d: Record<string, { n_dates_with: number; mean_forward_20d_with: number | null; mean_forward_20d_without: number | null; mean_forward_max_dd_with: number | null; mean_forward_max_dd_without: number | null }>;
+  limitations: string[];
+  weights: Record<string, number>;
+};
+
+export const CLASS_LABEL: Record<SignalClass, string> = {
+  strong_bullish: "Strong bullish",
+  bullish: "Bullish",
+  neutral: "Neutral",
+  bearish: "Bearish",
+  avoid: "Avoid",
+};
+
+/** Never "buy"/"sell": a bearish class means avoid or reduce (no retail short selling in Vietnam). */
+export const CLASS_MEANING: Record<SignalClass, string> = {
+  strong_bullish: "Several independent families agree on strength",
+  bullish: "Setup is constructive, not a recommendation",
+  neutral: "No meaningful edge either way",
+  bearish: "Weak structure: reduce exposure, do not add",
+  avoid: "Weak structure plus risk flags: avoid",
+};
+
+export const CLASS_BADGE: Record<SignalClass, string> = {
+  strong_bullish: "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300",
+  bullish: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-400",
+  neutral: "border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300",
+  bearish: "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-400",
+  avoid: "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-300",
+};
+
+export const CLASS_DOT: Record<SignalClass, string> = {
+  strong_bullish: "bg-emerald-500",
+  bullish: "bg-emerald-400",
+  neutral: "bg-slate-400",
+  bearish: "bg-rose-400",
+  avoid: "bg-rose-500",
+};
+
+export const SEVERITY_BADGE: Record<Severity, string> = {
+  critical: "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-300",
+  warning: "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300",
+  info: "border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400",
+};
+
+export const FAMILY_LABEL: Record<string, string> = {
+  trend: "Trend",
+  momentum: "Momentum",
+  rel_strength: "Relative strength",
+  flow: "Money flow",
+  value_quality: "Value & quality",
+  risk: "Risk",
+};
+
+export const REGIME_LABEL: Record<string, string> = {
+  "risk-on": "Risk-on",
+  neutral: "Neutral",
+  "risk-off": "Risk-off",
+};
+
+export const SETUP_LABEL: Record<string, string> = {
+  BREAKOUT: "Breakout",
+  PULLBACK_IN_UPTREND: "Pullback in uptrend",
+  TREND_REVERSAL_UP: "Trend reversal up",
+  OVERSOLD_BOUNCE: "Oversold bounce",
+  ACCUMULATION: "Accumulation",
+  NEW_52W_HIGH: "New 52-week high",
+  RS_LEADER: "RS leader",
+};
+
+/** VND with a unit that fits: 1,234,567,890 -> "1.2 bn". */
+export function vnd(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "–";
+  if (v >= 1e12) return `${(v / 1e12).toFixed(2)} tn`;
+  if (v >= 1e9) return `${(v / 1e9).toFixed(1)} bn`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(0)} m`;
+  return v.toFixed(0);
+}
+
+export function pct(v: number | null | undefined, d = 1): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "–";
+  return `${v.toFixed(d)}%`;
+}
+
+export const classScoreTone = (s: number | null | undefined) =>
+  s === null || s === undefined ? "text-slate-400" : s >= 60 ? "text-emerald-600 dark:text-emerald-400" : s <= 40 ? "text-rose-600 dark:text-rose-400" : "text-slate-200";
+
+/** Score history for one symbol as a plottable series (nulls dropped). */
+export function scoreSeries(hist: ScoreHistory | null, symbol: string): number[] {
+  if (!hist) return [];
+  const i = hist.symbols.indexOf(symbol);
+  if (i < 0) return [];
+  return (hist.scores[i] ?? []).map((v) => (v === null || v === undefined || v === -1 ? null : v)).filter((v): v is number => v !== null);
+}

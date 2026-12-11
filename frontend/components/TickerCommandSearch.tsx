@@ -5,6 +5,16 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { StockInfo, useJSON } from "@/lib/data";
 
+/** Pages reachable from ⌘K, so a new tab is discoverable without hunting the nav bar. */
+const PAGES = [
+  { label: "Signal Analysis", href: "/signals", hint: "opportunities & risk warnings" },
+  { label: "Market Analysis", href: "/market-analysis", hint: "index technicals" },
+  { label: "Market breadth", href: "/breadth", hint: "advance/decline & internals" },
+  { label: "Valuation", href: "/valuation", hint: "P/E and P/B" },
+  { label: "Screener", href: "/screener", hint: "filter every stock" },
+  { label: "Data monitor", href: "/monitor", hint: "pipeline health" },
+];
+
 export default function TickerCommandSearch() {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -39,6 +49,12 @@ export default function TickerCommandSearch() {
     if (!term) return list.slice(0, 8);
     return list.filter((s) => s.symbol.includes(term)).slice(0, 12);
   }, [stocks.data, q]);
+
+  const pageMatches = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    if (!term) return PAGES.slice(0, 2);
+    return PAGES.filter((p) => p.label.toLowerCase().includes(term) || p.hint.includes(term));
+  }, [q]);
 
   const go = (sym: string) => {
     setOpen(false);
@@ -84,6 +100,23 @@ export default function TickerCommandSearch() {
               </button>
             </form>
             <div className="max-h-72 overflow-y-auto p-1.5">
+              {pageMatches.length > 0 && (
+                <>
+                  <p className="px-3 pb-1 pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">Go to</p>
+                  {pageMatches.map((pg) => (
+                    <button
+                      key={pg.href}
+                      type="button"
+                      onClick={() => { setOpen(false); router.push(pg.href); }}
+                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition hover:bg-slate-950"
+                    >
+                      <span className="font-semibold text-slate-100">{pg.label}</span>
+                      <span className="text-[10px] text-slate-500">{pg.hint}</span>
+                    </button>
+                  ))}
+                  <p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Tickers</p>
+                </>
+              )}
               {matches.map((s) => (
                 <button
                   key={s.symbol}

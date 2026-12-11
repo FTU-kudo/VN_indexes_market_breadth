@@ -1,6 +1,6 @@
 // frontend/components/Nav.tsx
 "use client";
-import { Activity, BarChart3, CandlestickChart, Database, FileSpreadsheet, LayoutDashboard, Menu, Scale, SlidersHorizontal, X } from "lucide-react";
+import { Activity, BarChart3, CandlestickChart, Database, FileSpreadsheet, LayoutDashboard, Menu, Scale, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
@@ -21,6 +21,7 @@ type NavItem = {
 const ITEMS: NavItem[] = [
   { href: "/", label: "Overview", icon: LayoutDashboard, match: (p) => p === "/", iconCls: "text-blue-600 dark:text-blue-400", hoverCls: "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/50 dark:hover:text-blue-300" },
   { href: "/market-analysis", label: "Market Analysis", icon: BarChart3, match: (p) => p.startsWith("/market-analysis"), iconCls: "text-teal-600 dark:text-teal-400", hoverCls: "hover:bg-teal-50 hover:text-teal-700 dark:hover:bg-teal-950/50 dark:hover:text-teal-300", title: "Comprehensive Vietnamese index technical analysis" },
+  { href: "/signals", label: "Signal Analysis", icon: Sparkles, match: (p) => p.startsWith("/signals"), iconCls: "text-fuchsia-600 dark:text-fuchsia-400", hoverCls: "hover:bg-fuchsia-50 hover:text-fuchsia-700 dark:hover:bg-fuchsia-950/50 dark:hover:text-fuchsia-300", title: "Opportunity signals, risk warnings and how well they have been validated" },
   { href: "/breadth", label: "Market breadth", icon: Activity, match: (p) => p.startsWith("/breadth"), iconCls: "text-emerald-600 dark:text-emerald-400", hoverCls: "hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300", title: "Advance/decline ratios & market internals" },
   { href: "/valuation", label: "Valuation", icon: Scale, match: (p) => p.startsWith("/valuation"), iconCls: "text-violet-600 dark:text-violet-400", hoverCls: "hover:bg-violet-50 hover:text-violet-700 dark:hover:bg-violet-950/50 dark:hover:text-violet-300" },
   { href: "/stock/VIC?view=fundamental", label: "Fundamentals", icon: FileSpreadsheet, match: (p, f) => p.startsWith("/stock") && f, iconCls: "text-amber-600 dark:text-amber-400", hoverCls: "hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/50 dark:hover:text-amber-300" },
