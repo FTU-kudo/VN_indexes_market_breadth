@@ -4,7 +4,7 @@ name: Check frontend
 on:
   workflow_dispatch:
   push:
-    paths: ["frontend/**", "tools/**", "data/fundamentals/**", "data/valuation/**"]
+    paths: ["frontend/**", "tools/**", "data/fundamentals/**", "data/valuation/**", "data/signals/**"]
 
 jobs:
   check:

@@ -5,10 +5,11 @@ No database: **the repository is the data store**; GitHub Actions is the schedul
 
 ```
 backend/   yuanta_api.py  collect_data.py  calculate_indicators.py  calculate_breadth.py  validate_data.py  indicators.py  store.py  config.py
+           signals.py  calculate_signals.py  signals_backtest.py      (Signal Analysis tab, see docs/SIGNALS.md)
 tests/     29 pytest tests (API parsing, timestamps, indicators incl. no-look-ahead, breadth, incremental sync)
 data/      written by the workflows (see "Data layout")
 frontend/  Next.js 14 + TypeScript + Tailwind + lightweight-charts
-.github/workflows/  daily_update.yml  manual_backfill.yml
+.github/workflows/  daily_update.yml  fundamentals.yml  signals_backtest.yml  manual_backfill.yml  check_frontend.yml
 ```
 
 ## Setup (about 10 minutes)
@@ -41,6 +42,8 @@ Verified from real browser captures of the three endpoints: JSON shapes (`{succe
 | `data/indicators/snapshot_{stocks,indexes}.json` | latest value of ~70 indicators per symbol (screener, stock table) |
 | `data/indicators/indexes/<CODE>.json` | last 500 bars of every indicator per index |
 | `data/breadth/<GROUP>.json`, `index.json` | full daily breadth history for MARKET, HOSE, HNX, UPCOM and every index with constituents |
+| `data/signals/{snapshot,summary,changes,score_history}.json` | Signal Analysis: one row per stock per day (score, class, confidence, setups, warnings, drivers), the aggregate counts, the day's changes, 120 sessions of scores for the sparklines |
+| `data/signals/validation.json` | walk-forward check of those scores (IC by era, deciles, costs, warning outcomes) and the `validated` / `experimental` verdict shown on the page |
 | `data/monitor/status.json`, `validation.json` | last data change, latest session, counts, failures, integrity results |
 
 ### Deliberate deviations from the brief
@@ -59,11 +62,38 @@ Verified from real browser captures of the three endpoints: JSON shapes (`{succe
 - **Survivorship bias:** the API only lists current stocks and current constituents, so every group uses *current* membership for all history and excludes delisted names. This is stamped in each breadth file (`membership_basis`) and shown on the Breadth page. `constituents_history.json` begins recording real changes from the first run onward.
 - **Composite score (0–100)** = weighted mean of five components, renormalised over those available: MA (mean % above MA20/50/200) 0.35, A/D (10-day mean of adv/(adv+dec)) 0.20, highs/lows (10-day 50d-high share) 0.15, % MACD bullish 0.15, % RSI>50 0.15. Weights live in `config.py` or `python -m backend.calculate_breadth --weights ma=0.4,ad=0.2,hl=0.1,macd=0.15,rsi=0.15`. It is a descriptive heuristic; its predictive value has **not** been tested.
 
+## Signal methodology (Signal Analysis tab)
+Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the repo and the open owner questions are in
+[docs/SIGNALS_SCAN_REPORT.md](docs/SIGNALS_SCAN_REPORT.md). The short version:
+
+- **Universe** 1,516 HOSE/HNX/UPCOM equities; a stock needs 60 sessions for any signal and 120 for a full score. Halted
+  (no bar in 5 sessions) and untradeable (ADV20 < 0.1 bn VND) names are capped at Neutral and keep a row, so nothing is
+  silently dropped.
+- **Scoring** 33 factors in 6 families (Trend .25, Momentum .25, Relative strength .15, Money flow .10, Value/quality .15,
+  Risk .10). Each factor is winsorised at the 1st/99th percentile, converted to a percentile rank inside the eligible
+  universe (**sector-relative** where a sector has ≥ 8 members), averaged inside its family with renormalised weights,
+  then across families. Missing inputs are never imputed; a family below 60 % coverage is dropped, not faked.
+- **Classes** Strong bullish ≥ 75, Bullish 60–75, Neutral 40–60, Bearish 25–40, Avoid < 25, with ±5-point hysteresis and
+  a 2-session confirmation so a stock does not flip on one tick. Bearish means *avoid or reduce* — there is no retail
+  short selling. Nothing is ever labelled buy or sell.
+- **Explainability** every row carries the 6 family scores, the 6 biggest factor contributions, the 7 setup tags, the
+  warning codes with a plain-English sentence *and* the number behind it, and a data-quality block (bars, filing age,
+  liquidity tier, whether it was ranked inside a sector).
+- **Validation** `python -m backend.signals_backtest` re-runs the same engine on every weekly rebalance date since 2010
+  with only the data available then, and writes `data/signals/validation.json`: Spearman IC with Newey-West t-stats
+  (overlapping horizons), decile returns, the top-minus-bottom spread net of assumed costs (15 bp per side + 10 bp sell
+  tax), warning outcomes, all split 2010–2019 / 2020–today. The page shows **"Experimental – not validated"** unless
+  post-2020 mean IC > 0, |t| > 2 and the net spread is positive. Weights were frozen before that evaluation; the bar was
+  not moved afterwards.
+- **Known biases**, repeated in the UI: survivorship (only symbols listed today exist), assumed filing dates, approximate
+  share counts, adjusted price history, current sector membership. None of it is investment advice.
+
 ## Indicator reference (all causal; verified by a truncation test that compares every column)
 SMA/EMA 5,10,20,50,100,200 (EMA `adjust=False`, first value after n bars) · RSI 6/9/14/21 (Wilder, α=1/n) · MACD 12/26/9 · Stochastic %K14/%D3 · Williams %R 14 · ROC 12 · ADX/DI± 14 (Wilder) · Parabolic SAR (0.02/0.02/0.2) · Supertrend (ATR 10, ×3) · Ichimoku 9/26/52 (cloud shown at its plotted date, i.e. shifted +26; Chikou span omitted because it needs future data) · ATR 14 · Bollinger 20,2 (population σ), %B, width · historical volatility 20/60 (log returns, ×√252, %) · drawdown from running peak and 252-bar max drawdown · OBV · volume SMA 10/20/50 and ratio to SMA20 · MFI 14 · accumulation/distribution line · performance 5/10/20/50/100/200 bars · relative strength = stock performance − VNINDEX performance (percentage points) plus `rs_ratio` = close / VNINDEX close. OBV, A/D line and the running-peak drawdown depend on the series start (2020-01-02 or IPO date).
 
 ## Operations
 - Re-run after a bad day: Actions → *Manual backfill* (optionally `symbols=VIC,VHM`, `full=true`).
-- Pipeline order: universe → incremental OHLCV → indicators → breadth → validate → commit. Validation failures (VNINDEX missing/stale > 14 days, > 5% of series with errors, missing derived files) block the commit step.
+- Pipeline order: universe → incremental OHLCV → indicators → breadth → valuation → **signals** (fail-soft) → validate → commit. Validation failures (VNINDEX missing/stale > 14 days, > 5% of series with errors, missing derived files) block the commit step.
 - Partial collection failures do not discard successful symbols; the job still ends red if the benchmark failed or > 20% of requests failed.
 - Runs are serialised by a `concurrency` group; reruns are idempotent (files are rewritten only when bytes change, writes are atomic).
+- *Signals backtest* runs weekly (Saturday 10:00 Vietnam) or on demand: `python -m backend.signals_backtest --start 2015-01-01`. It rewrites `data/signals/validation.json`, which is what the validation badge on the Signal Analysis tab reads. A failing signals step never blocks the price data: the tab keeps the previous snapshot.

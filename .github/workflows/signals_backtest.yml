@@ -1,0 +1,78 @@
+# .github/workflows/signals_backtest.yml
+name: Signals backtest
+
+# Weekly walk-forward check of the signal scores. It re-runs the same engine on every weekly rebalance date since
+# 2010 and writes data/signals/validation.json, which decides the badge on the Signal Analysis tab:
+# "validated" only when the post-2020, 20-session mean IC > 0, |Newey-West t| > 2 and the top-minus-bottom decile
+# spread is positive after the assumed trading costs. Anything else is shown as "Experimental - not validated".
+#
+# It is deliberately NOT part of the daily run: it takes several minutes and the answer only changes slowly.
+
+on:
+  schedule:
+    - cron: "0 3 * * 6"      # Saturday 10:00 Vietnam time
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "First rebalance date (YYYY-MM-DD, empty = full history)"
+        type: string
+        default: ""
+      end:
+        description: "Last date (YYYY-MM-DD, empty = latest bar)"
+        type: string
+        default: ""
+      horizons:
+        description: "Comma-separated forward horizons in sessions (empty = 1,5,20,60)"
+        type: string
+        default: ""
+
+concurrency:
+  group: market-data-update      # same group as the price workflows: one writer at a time
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+
+      - name: Walk-forward validation
+        env:
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          HORIZONS: ${{ inputs.horizons }}
+        run: |
+          ARGS=""
+          [ -n "$START" ] && ARGS="$ARGS --start $START"
+          [ -n "$END" ] && ARGS="$ARGS --end $END"
+          [ -n "$HORIZONS" ] && ARGS="$ARGS --horizons $HORIZONS"
+          python -m backend.signals_backtest $ARGS
+
+      - name: Print the verdict
+        run: |
+          python -c "import json;v=json.load(open('data/signals/validation.json'));h=v['horizons']['20']['ic'];print('::notice::status=%s | post-2020 IC %s (t %s) | net decile spread %s' % (v['status'], h['post_2020']['mean'], h['post_2020']['t_stat_nw'], v['horizons']['20']['deciles'].get('spread_net_of_costs')))"
+
+      - name: Check the data the website reads
+        run: python tools/check_data.py
+
+      - name: Commit and push (only if something changed)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A data
+          if git diff --cached --quiet; then echo "No changes - nothing to commit"; exit 0; fi
+          git commit -m "data: signals validation $(date -u +%F)"
+          for i in 1 2 3; do
+            git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}" && break
+            sleep $((i * 5))
+          done
