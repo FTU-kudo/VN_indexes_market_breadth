@@ -131,6 +131,14 @@ universe in slices so each slice can finish and commit (`Fundamentals update` �
 `offset=0,500,1000,1500`). On disk today: 1,319 of the 1,516 equities have a statements file, 618 of them start in 2010
 and 1,106 already carry 2026Q3 — the first full run adds the missing symbols.
 
+**One refused quarter no longer costs a symbol its history.** Yuanta's statement endpoint answers
+`error_code 5001` (a server-side SQL error) for a handful of individual quarters — `HAG`/`PVD`/`VIP` 2022Q1,
+`BVB`/`SHA` 2023Q3 and 16 more. `walk_back` used to raise on the first one, which discarded everything already
+downloaded for that symbol; it now retries that window from the quarter after it (the refused period is usually still
+inside the neighbouring window), then hops back and keeps the rest. The refused windows are listed per symbol in
+`data/monitor/status.json → fundamentals.partial_list` (19 symbols on 2026-12-11, every one of them recovered to 2010
+or its listing date). A failure on the *first* window of a symbol is still reported as that symbol failing.
+
 **Schedule.** `Fundamentals update` now runs every day at 19:00 Vietnam time (most days commit nothing — every file is
 diffed before it is written) and `Daily update` (prices) runs Mon–Fri at 16:00, 17:30 and 20:00 Vietnam time. Both are
 serialised by the same `concurrency` group, so the statement job never rewrites the data a price job is pushing. A run

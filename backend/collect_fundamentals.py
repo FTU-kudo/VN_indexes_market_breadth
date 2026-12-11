@@ -44,6 +44,7 @@ class Result:
     status: str            # up_to_date | skipped_recent | updated | unchanged | empty | failed
     error: str | None = None
     missing: tuple = ()    # fields absent in the latest stored quarter
+    partial: tuple = ()    # windows the API refused (a single bad quarter), everything else was stored
 
 
 def build_quarters(rows: list[dict]) -> tuple[list[dict], dict]:
@@ -181,14 +182,15 @@ def sync_symbol(client, sym: str, today: date, full: bool = False, checked: dict
         # all-in-one BCTT report type is a condensed view without the cash flow and most balance-sheet lines.
         max_batches = None if (deep or not stmt_path.exists()) else 1
         rows: list[dict] = []
+        skipped: list[str] = []
         for rtype in C.FUND_REPORTS:
-            rows += walk_back(client, sym, rtype, expected, max_batches=max_batches)
+            rows += walk_back(client, sym, rtype, expected, max_batches=max_batches, errors=skipped)
         if not rows:
             return Result(sym, "empty")
         stmt = merge_statements(stmt, build_statements(rows))
         changed = write_if_changed(stmt_path, {"symbol": sym, "unit": "VND million (ratios as provided)", **stmt})
         missing = rebuild_symbol(sym, stmt)
-        return Result(sym, "updated" if changed else "unchanged", missing=missing)
+        return Result(sym, "updated" if changed else "unchanged", missing=missing, partial=tuple(skipped))
     except (YuantaAPIError, OSError, KeyError, ValueError) as e:
         return Result(sym, "failed", error=str(e)[:300])
 
@@ -271,9 +273,14 @@ def main(argv: list[str] | None = None) -> int:
     fails = sorted(({"symbol": r.symbol, "error": r.error} for r in results if r.status == "failed"), key=lambda x: x["symbol"])
     suspect = sum(looks_cumulative((read_json(C.DATA / "fundamentals" / f"{r.symbol}.json") or {}).get("quarters", []))
                   for r in results if r.status in ("updated", "unchanged"))
-    log.info("results %s | missing fields %s | looks-cumulative %d", dict(cnt), dict(miss), suspect)
+    # Symbols that stored a full history except for a window the API refuses on its side (error_code 5001). They are
+    # not failures — the data is there — but they must be visible, or a one-quarter hole looks like complete history.
+    partial = sorted(({"symbol": r.symbol, "skipped": list(r.partial)} for r in results if r.partial), key=lambda x: x["symbol"])
+    log.info("results %s | partial windows on %d symbols | missing fields %s | looks-cumulative %d",
+             dict(cnt), len(partial), dict(miss), suspect)
     update_status({"fundamentals": {"universe": len(syms), **dict(cnt), "missing_fields": dict(miss), "rebuild": info,
-                                    "suspect_cumulative": suspect, "failed_list": fails[:100]}})
+                                    "suspect_cumulative": suspect, "failed_list": fails[:100],
+                                    "partial_list": partial[:100]}})
     ok = cnt["updated"] + cnt["unchanged"] + cnt["up_to_date"] + cnt["skipped_recent"]
     # The floor marker means "every stock has been walked back to FUND_FLOOR_YEAR", so a sliced or limited run must
     # never set it. Without it the next incremental run stays incremental instead of re-downloading the world.

@@ -451,3 +451,45 @@ def test_full_backfill_is_resumable_and_sliceable(data_dir):
     # --offset slices the universe so a multi-hour backfill can commit in pieces
     write_if_changed(data_dir / "stocks.json", [{"symbol": s, "exchange": "HOSE", "type": "ST", "indexes": []} for s in ("AAA", "BBB", "CCC")])
     assert collect_main(["--rebuild-only", "--offset", "1", "--limit", "1"]) == 0
+
+
+# ---- a single bad quarter must not cost the symbol its whole history (API error_code 5001, e.g. HAG 2022Q1)
+class OneBadQuarter(FakeClient):
+    """Returns the normal window everywhere except one anchor, where the API 500s."""
+
+    def __init__(self, bad=(2022, 1), **kw):
+        super().__init__(**kw)
+        self.bad = bad
+
+    def report(self, stock, rtype, y, q):
+        from backend.yuanta_api import YuantaAPIError
+        if (y, q) == self.bad:
+            self.calls.append((stock, rtype, y, q))
+            raise YuantaAPIError("KQKD %s 2022Q1: {'success': False, 'error': {'error_code': 5001}}" % stock, 400)
+        return super().report(stock, rtype, y, q)
+
+
+def test_one_bad_window_does_not_throw_away_the_history(data_dir):
+    """The walk anchors at 2022Q4 on its way back; that window 500s. The symbol must still end up complete."""
+    clean = {(r["year"], r["term"]) for r in walk_back(FakeClient(), "HAG", "KQKD", (2026, 3))}
+    errors = []
+    rows = walk_back(OneBadQuarter(bad=(2022, 4)), "HAG", "KQKD", (2026, 3), errors=errors)
+    periods = {(r["year"], r["term"]) for r in rows}
+    assert min(periods)[0] <= 2010                                   # all the way to the floor
+    assert (2022, 4) in periods                                      # the refused quarter is recovered from the retry
+    assert len(periods) >= len(clean) - 1                            # the retry costs one window at the very bottom
+    assert errors and "2022Q4" in errors[0]                          # the refused window is recorded, not hidden
+
+    r = sync_symbol(OneBadQuarter(bad=(2022, 4)), "ANV", date(2026, 11, 19), full=True, checked={})
+    assert r.status in ("updated", "unchanged") and r.partial and "2022Q4" in r.partial[0]
+    assert r.missing == ()
+
+
+def test_first_window_failure_still_counts_as_a_failed_symbol(data_dir):
+    from backend.yuanta_api import YuantaAPIError
+
+    class Broken(FakeClient):
+        def report(self, stock, rtype, y, q):
+            raise YuantaAPIError("HTTP 500 for everything", 500)
+
+    assert sync_symbol(Broken(), "ZZZ", date(2026, 11, 19), False, {}).status == "failed"

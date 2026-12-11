@@ -31,6 +31,10 @@ def prev_quarter(year: int, q: int) -> tuple[int, int]:
     return (year - 1, 4) if q == 1 else (year, q - 1)
 
 
+def next_quarter(year: int, q: int) -> tuple[int, int]:
+    return (year + 1, 1) if q == 4 else (year, q + 1)
+
+
 def quarter_end(year: int, q: int) -> date:
     m = q * 3
     return date(year, m, calendar.monthrange(year, m)[1])
@@ -200,15 +204,44 @@ class FundamentalsClient(YuantaClient):
         return js.get("response") or {}
 
 
+MAX_ERROR_HOPS = 2      # consecutive failed windows before the rest of the history is abandoned
+
+
 def walk_back(client, stock: str, report_type: str, anchor: tuple[int, int],
-              floor_year: int | None = None, max_batches: int | None = None) -> list[dict]:
-    """Fetch 5-quarter windows, each anchored one quarter before the oldest period already seen."""
+              floor_year: int | None = None, max_batches: int | None = None,
+              errors: list | None = None) -> list[dict]:
+    """Fetch 6-quarter windows, each anchored one quarter before the oldest period already seen.
+
+    The API 500s on a handful of individual quarters (error_code 5001, a server-side SQL error — HAG 2022Q1 and
+    friends). Aborting the walk on the first one costs that symbol its *entire* history, so once a window has
+    succeeded a failing one is skipped by hopping a quarter back and recorded in `errors`; the symbol keeps
+    everything else. A failure on the very first window is still raised: that is the symbol failing, not one quarter.
+    """
     floor_year = C.FUND_FLOOR_YEAR if floor_year is None else floor_year
     max_batches = C.FUND_MAX_BATCHES if max_batches is None else max_batches
-    out, seen, prev = [], set(), None
+    out, seen, prev, sink = [], set(), None, (errors if errors is not None else [])
     y, q = anchor
-    for _ in range(max_batches):
-        rows = parse_report(client.report(stock, report_type, y, q), report_type)
+    batches = bad_streak = 0
+    retried = False
+    guard = 0
+    while batches < max_batches and guard < max_batches + 4 * MAX_ERROR_HOPS:
+        guard += 1
+        try:
+            rows = parse_report(client.report(stock, report_type, y, q), report_type)
+        except YuantaAPIError as e:
+            if not out:
+                raise
+            bad_streak += 1
+            sink.append(f"{report_type} {y}Q{q}: {str(e)[:120]}")
+            log.warning("%s %s %dQ%d failed (%s); keeping %d rows", stock, report_type, y, q, str(e)[:80], len(out))
+            if bad_streak >= MAX_ERROR_HOPS:
+                break
+            # The error is tied to the anchor, not to the data: the window anchored one quarter *later* still contains
+            # the refused period, so ask from there before giving up on that column.
+            y, q = next_quarter(y, q) if not retried else prev_quarter(y, q)
+            retried = not retried
+            continue
+        bad_streak, retried = 0, False
         periods = sorted({(r["year"], r["term"]) for r in rows})
         if not periods or periods == prev:
             break
@@ -218,6 +251,7 @@ def walk_back(client, stock: str, report_type: str, anchor: tuple[int, int],
             break
         seen.update(periods)
         out.extend(r for r in rows if (r["year"], r["term"]) in new)
+        batches += 1
         if periods[0][0] <= floor_year:
             break
         y, q = prev_quarter(*periods[0])
