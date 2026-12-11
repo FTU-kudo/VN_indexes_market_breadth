@@ -21,6 +21,121 @@ def load(p: Path):
         return None
 
 
+SIGNAL_FILES = ("snapshot", "summary", "changes", "score_history")
+SIGNAL_CLASSES = {"strong_bullish", "bullish", "neutral", "bearish", "avoid"}
+WARNING_SEVERITIES = {"critical", "warning", "info"}
+
+
+def check_signals() -> list[str]:
+    """The Signal Analysis tab fails soft, so these checks warn rather than break the other pages."""
+    out: list[str] = []
+    sdir = DATA / "signals"
+    snap = load(sdir / "snapshot.json")
+    if not snap:
+        print("\nsignals: data/signals/snapshot.json is missing - run 'python -m backend.calculate_signals'")
+        return out          # optional output: never block the data check on it
+    rows = snap.get("rows", [])
+    as_of = snap.get("as_of")
+    rows_as_of = sorted({r.get("as_of") for r in rows if r.get("as_of")}) if any(r.get("as_of") for r in rows) else []
+    print(f"\nsignals: as_of {as_of}, {len(rows)} stocks, method {snap.get('method_version')}"
+          + (f", rows dated {rows_as_of}" if rows_as_of else ""))
+    if not rows:
+        out.append("data/signals/snapshot.json has no rows")
+        return out
+    if not snap.get("method") or "factors" not in (snap.get("method") or {}):
+        out.append("data/signals/snapshot.json has no method block (the page cannot explain its own numbers)")
+    bad_class = [r["symbol"] for r in rows if r.get("signal") and r["signal"] not in SIGNAL_CLASSES]
+    if bad_class:
+        out.append(f"{len(bad_class)} signal rows carry an unknown class (e.g. {', '.join(bad_class[:6])})")
+    scored = [r for r in rows if r.get("score") is not None]
+    if not scored:
+        out.append("no stock in data/signals/snapshot.json has a score")
+    else:
+        out_of_range = [r["symbol"] for r in scored if not (0 <= float(r["score"]) <= 100)]
+        if out_of_range:
+            out.append(f"{len(out_of_range)} scores are outside 0-100 (e.g. {', '.join(out_of_range[:6])})")
+        missing_class = [r["symbol"] for r in scored if not r.get("signal")]
+        if missing_class:
+            out.append(f"{len(missing_class)} scored stocks have no class (e.g. {', '.join(missing_class[:6])})")
+        conf = [r["confidence"] for r in scored if r.get("confidence") is not None]
+        if len(conf) < len(scored):
+            out.append(f"{len(scored) - len(conf)} scored stocks have no confidence value")
+        elif any(not (0 <= float(c) <= 100) for c in conf):
+            out.append("some confidence values are outside 0-100")
+    bad_sev = {w["code"] for r in rows for w in (r.get("warnings") or []) if w.get("severity") not in WARNING_SEVERITIES}
+    if bad_sev:
+        out.append(f"unknown warning severity on {', '.join(sorted(bad_sev))}")
+    no_text = {w["code"] for r in rows for w in (r.get("warnings") or []) if not w.get("text")}
+    if no_text:
+        out.append(f"warnings without an explanation: {', '.join(sorted(no_text))}")
+    # a warning the page cannot explain, or a setup code missing from the method block
+    method = snap.get("method") or {}
+    known = set((method.get("warnings") or {}))
+    seen = {w["code"] for r in rows for w in (r.get("warnings") or [])}
+    if known and seen - known:
+        out.append(f"warnings used but not described in the method block: {', '.join(sorted(seen - known))}")
+    setups = set((method.get("setups") or {}))
+    used = {code for r in rows for code in (r.get("setups") or [])}
+    if setups and used - setups:
+        out.append(f"setup codes used but not described in the method block: {', '.join(sorted(used - setups))}")
+    if any(r.get("signal") in ("buy", "sell") for r in rows):
+        out.append("a row is labelled 'buy'/'sell': the UI must say Bullish/Bearish/Avoid")
+    ends = [q.get("as_of") for q in [snap] if q.get("as_of")]
+    if ends and len(ends[0]) != 10:
+        out.append(f"as_of is not an ISO date: {ends[0]}")
+
+    summary = load(sdir / "summary.json") or {}
+    if not summary:
+        out.append("data/signals/summary.json is missing")
+    elif summary.get("as_of") != as_of:
+        out.append(f"summary.json is dated {summary.get('as_of')} but snapshot.json is dated {as_of}")
+    else:
+        counts = summary.get("counts") or {}
+        if sum(counts.values()) != len(scored):
+            out.append(f"summary counts total {sum(counts.values())} but {len(scored)} stocks are scored")
+        sev = summary.get("warnings", {}).get("by_severity") or {}
+        print(f"  classes {counts} | coverage {summary.get('coverage', {}).get('eligible')} eligible"
+              f" | warnings {' '.join(f'{k}={v}' for k, v in sev.items())}")
+    hist = load(sdir / "score_history.json") or {}
+    if hist:
+        dates, syms, scores = hist.get("dates") or [], hist.get("symbols") or [], hist.get("scores") or []
+        # scores is one row per symbol, one value per date (compact, and the page reads it that way)
+        if len(scores) != len(syms):
+            out.append(f"score_history: {len(scores)} rows for {len(syms)} symbols")
+        if scores and any(len(r) != len(dates) for r in scores):
+            out.append(f"score_history: rows of {len(scores[0]) if scores else 0} values for {len(dates)} dates")
+        bad = {v for row in scores for v in row if v is not None and not (-1 <= int(v) <= 100)}
+        if bad:
+            out.append(f"score_history has values outside -1..100 ({sorted(bad)[:5]})")
+        if dates and dates != sorted(dates):
+            out.append("score_history dates are not in ascending order")
+    ch = load(sdir / "changes.json") or {}
+    if not ch:
+        out.append("data/signals/changes.json is missing")
+    elif ch.get("as_of") != as_of:
+        out.append(f"changes.json is dated {ch.get('as_of')} but snapshot.json is dated {as_of}")
+
+    val = load(sdir / "validation.json")
+    if not val:
+        print("  validation: no validation.json yet -> the tab shows 'Experimental - not validated'")
+    else:
+        status = val.get("status")
+        print(f"  validation: {status} (period {val.get('period', {}).get('from')} .. {val.get('period', {}).get('to')}, "
+              f"{val.get('period', {}).get('n_rebalance_dates')} rebalance dates)")
+        if status not in ("validated", "experimental"):
+            out.append(f"validation.json has an unknown status '{status}'")
+        h20 = (val.get("horizons") or {}).get("20", {}).get("ic", {}).get("post_2020", {})
+        if status == "validated" and (h20.get("mean") is None or h20.get("mean") <= 0):
+            out.append("validation.json claims 'validated' but the post-2020 20-session mean IC is not positive")
+        if not val.get("limitations"):
+            out.append("validation.json lists no limitations (survivorship bias must be stated)")
+    for name in SIGNAL_FILES:
+        f = sdir / f"{name}.json"
+        if f.exists() and f.stat().st_size > 4_000_000:
+            out.append(f"data/signals/{name}.json is {f.stat().st_size / 1e6:.1f} MB (the site budget is 4 MB per file)")
+    return out
+
+
 def main() -> int:
     problems: list[str] = []
     fdir = DATA / "fundamentals"
@@ -88,6 +203,8 @@ def main() -> int:
             miss = [f for f, x in d["fields"].items() if not x["matched"] and f not in ("net_income_total", "minority_interest", "total_assets", "total_liabilities")]
             langs = {x["matched"].split("]")[0] + "]" for x in d["fields"].values() if x["matched"]}
             print(f"  {sym:5} {d['period']}: {'MISSING ' + ', '.join(miss) if miss else 'ok'}  via {', '.join(sorted(langs))}")
+    problems += check_signals()
+
     if problems:
         print("\nPROBLEMS:\n" + "\n".join(" - " + p for p in problems))
         return 1

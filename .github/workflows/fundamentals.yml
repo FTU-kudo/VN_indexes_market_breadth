@@ -65,6 +65,10 @@ jobs:
           exit 0
 
       - run: python -m backend.calculate_valuation
+      # A new quarter changes the value/quality family, so the signal snapshot is rebuilt straight away.
+      - name: Signals (Signal Analysis tab)
+        continue-on-error: true
+        run: python -m backend.calculate_signals
       - run: python -m backend.history_coverage   # actual start year of prices, statements and valuation
       - run: python -m backend.era_compare        # before / after 2020 comparison with generated highlights
 

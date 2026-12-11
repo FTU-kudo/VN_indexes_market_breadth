@@ -45,6 +45,11 @@ jobs:
       - run: python -m backend.calculate_indicators
       - run: python -m backend.calculate_breadth
       - run: python -m backend.calculate_valuation   # no-op until data/fundamentals exists
+      # Signal Analysis is optional output: if it fails the site keeps yesterday's snapshot instead of breaking the
+      # data run. The step is therefore continue-on-error and prints the reason in the log.
+      - name: Signals (Signal Analysis tab)
+        continue-on-error: true
+        run: python -m backend.calculate_signals
       - run: python -m backend.validate_data
       - run: python -m backend.history_coverage   # actual start year of prices, statements and valuation
       - run: python -m backend.era_compare        # before / after 2020 comparison with generated highlights

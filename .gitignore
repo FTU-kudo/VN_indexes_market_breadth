@@ -6,3 +6,9 @@ out/
 
 # Verification-only copies of the datasets (the app reads data/ from GitHub raw / the CDN in production)
 frontend/public/data/
+
+# Local Python environment and byte code (never part of the data store)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
