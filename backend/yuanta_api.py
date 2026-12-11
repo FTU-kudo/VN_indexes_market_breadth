@@ -25,7 +25,15 @@ log = logging.getLogger(__name__)
 
 
 class YuantaAPIError(Exception):
-    pass
+    """A failed request or an unusable payload. `status` is the HTTP code when there was one.
+
+    The code matters when mapping the API: 404 means the path does not exist, 400 means it exists but wants parameters,
+    403 means it exists but wants an account token. Keeping it structured beats parsing the message.
+    """
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 # ---------------------------------------------------------------- time helpers
@@ -196,11 +204,23 @@ class YuantaClient:
             log.info("following edge challenge redirect (%s)", target.split("?")[0])
             r = self._fetch(target)
         if r.status_code >= 400:  # keep the body: WAF / geo-block pages explain themselves
-            raise YuantaAPIError(f"HTTP {r.status_code} {r.reason} for {r.url} :: {r.text[:200]!r}")
+            raise YuantaAPIError(f"HTTP {r.status_code} {r.reason} for {r.url} :: {r.text[:200]!r}", r.status_code)
         try:
             return r.json()
         except ValueError as e:
             raise YuantaAPIError(f"non-JSON response ({r.headers.get('content-type')}) from {r.url} :: {r.text[:200]!r}") from e
+
+    def text(self, url: str, params: dict | None = None) -> str:
+        """Raw body with the same challenge handling as `_get` (used to read the web app's HTML / JS bundles)."""
+        r = self._fetch(url, params)
+        for _ in range(MAX_CHALLENGE_HOPS):
+            target = challenge_redirect(r.text) if r.status_code == 200 else None
+            if not target:
+                break
+            r = self._fetch(target)
+        if r.status_code >= 400:
+            raise YuantaAPIError(f"HTTP {r.status_code} {r.reason} for {r.url}", r.status_code)
+        return r.text
 
     def list_indexes(self) -> list[dict]:
         return parse_index_list(self._get(C.URL_INDEX_LIST))

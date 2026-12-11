@@ -6,7 +6,8 @@ No database: **the repository is the data store**; GitHub Actions is the schedul
 ```
 backend/   yuanta_api.py  collect_data.py  calculate_indicators.py  calculate_breadth.py  validate_data.py  indicators.py  store.py  config.py
            signals.py  calculate_signals.py  signals_backtest.py      (Signal Analysis tab, see docs/SIGNALS.md)
-tests/     132 pytest tests (API parsing, timestamps, indicators incl. no-look-ahead, breadth, incremental sync)
+           api_surface.py  probe.py                                 (endpoint discovery / connectivity, see docs/YUANTA_API_AUDIT.md)
+tests/     139 pytest tests (API parsing, timestamps, indicators incl. no-look-ahead, breadth, incremental sync)
 data/      written by the workflows (see "Data layout")
 frontend/  Next.js 14 + TypeScript + Tailwind + lightweight-charts
 .github/workflows/  daily_update.yml  fundamentals.yml  signals_backtest.yml  manual_backfill.yml  check_frontend.yml
@@ -135,6 +136,13 @@ diffed before it is written) and `Daily update` (prices) runs Mon–Fri at 16:00
 serialised by the same `concurrency` group, so the statement job never rewrites the data a price job is pushing. A run
 that copies some stocks and fails others still commits what it downloaded and then fails the job with the failed list in
 `data/monitor/status.json`.
+
+**Endpoint map.** `docs/YUANTA_API_AUDIT.md` lists every Yuanta endpoint the repo calls with its live status, the
+endpoint families that exist and are unused (`/ysw/api/v3/sector/{info,valuation,fluctuation}` — 177 ICB sectors with
+P/E, P/B, ROE, foreign buy/sell value and forecasts), and the data that does **not** exist on either base (filing dates,
+corporate actions, delisted names, per-stock foreign flow) with the shape we would need. Re-run it any time with
+`python -m backend.api_surface --test`, and document a newly supplied URL with
+`python -m backend.api_surface --url "<url>" --params "a=1"`.
 
 **What was verified on the live API** (from a GitHub runner; the build sandbox has no route to Yuanta): the host
 answers and redirects through Yuanta's `jskey` challenge, `BCTT`/`KQKD`/`CDKT`/`LCTT`/`CSTC` all respond, a full walk of
