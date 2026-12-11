@@ -2,12 +2,12 @@
 name: Daily update
 
 on:
-  # schedule:
-  #   # Mon-Fri. Yuanta publishes the final daily bar some time after the 15:00 close, so try three times;
-  #   # every run is idempotent and commits nothing when there is no new data.
-  #   - cron: "0 9 * * 1-5"      # 16:00 Vietnam time
-  #   - cron: "30 10 * * 1-5"    # 17:30 Vietnam time
-  #   - cron: "0 13 * * 1-5"     # 20:00 Vietnam time (catch-up)
+  schedule:
+    # Mon-Fri. Yuanta publishes the final daily bar some time after the 15:00 close, so try three times;
+    # every run is idempotent and commits nothing when there is no new data.
+    - cron: "0 9 * * 1-5"      # 16:00 Vietnam time
+    - cron: "30 10 * * 1-5"    # 17:30 Vietnam time
+    - cron: "0 13 * * 1-5"     # 20:00 Vietnam time (catch-up)
   workflow_dispatch:
 
 concurrency:

@@ -27,10 +27,24 @@ def quarter_values(y, q, base=100.0):
             "mi": 200.0, "cc": 1000.0, "liab_eq": 9e5}
 
 
+# The real API returns one component per report_type, and EVERYTHING at once for report_type=BCTT
+# ("BCTC"). The labels are the ones the live response uses, because the parser tags each block by its name.
+COMPONENTS = {
+    "KQKD": ("Income Statement", "Kết quả kinh doanh", KQKD_ITEMS),
+    "CDKT": ("Balance Sheet", "Cân đối kế toán", CDKT_ITEMS),
+    "LCTT": ("Cash Flow", "Lưu chuyển tiền tệ", [("Lưu chuyển tiền thuần từ hoạt động kinh doanh", "assets")]),
+    "CSTC": ("Financial Ratios", "Chỉ số tài chính", [("Chỉ số thanh toán ngắn hạn", "eps")]),
+}
+
+
 class FakeClient:
-    """Mimics the API: the 5 quarters ending at the anchor, newest first. `ignore_anchor` simulates no paging."""
-    def __init__(self, last=(2026, 3), ignore_anchor=False):
-        self.last, self.ignore_anchor, self.calls = last, ignore_anchor, []
+    """Mimics the API: the 5 quarters ending at the anchor, newest first. `ignore_anchor` simulates no paging.
+
+    `BCTT` returns the four components in one response (that is what makes a backfill cheap); `separate=True`
+    also repeats every period as the parent-only statement, to exercise the consolidated preference.
+    """
+    def __init__(self, last=(2026, 3), ignore_anchor=False, separate=False):
+        self.last, self.ignore_anchor, self.separate, self.calls = last, ignore_anchor, separate, []
 
     def report(self, stock, rtype, y, q):
         self.calls.append((stock, rtype, y, q))
@@ -42,11 +56,29 @@ class FakeClient:
         for _ in range(5):
             periods.append(cur)
             cur = prev_quarter(*cur)
-        title = [{"year_period": py, "term_code": f"Q{pq}", "period_begin": f"{py}-01-01", "period_end": f"{py}-{pq*3:02d}-28", "audited_status_en": "Reviewed"} for py, pq in periods]
-        items = KQKD_ITEMS if rtype == "KQKD" else CDKT_ITEMS
-        data = [{"norm_id": 100 + i, "field_name": n, "field_name_en": None, "value": [quarter_values(py, pq)[key] for py, pq in periods]}
-                for i, (n, key) in enumerate(items)]
-        return {"title": {"data": title}, "detail": [{"report_component_name_en": "X", "data": data}]}
+        title = []
+        for py, pq in periods:
+            title.append({"year_period": py, "term_code": f"Q{pq}", "period_begin": f"{py}-01-01",
+                          "period_end": f"{py}-{pq*3:02d}-28", "audited_status_en": "Reviewed",
+                          "united": "Hợp nhất", "united_en": "Consolidated"})
+            if self.separate:
+                title.append({"year_period": py, "term_code": f"Q{pq}", "period_begin": f"{py}-01-01",
+                              "period_end": f"{py}-{pq*3:02d}-28", "audited_status_en": "Reviewed",
+                              "united": "Riêng lẻ", "united_en": "Separate"})
+        codes = [rtype] if rtype in COMPONENTS else list(COMPONENTS)
+        detail = []
+        for code in codes:
+            label_en, label_vi, items = COMPONENTS[code]
+            data = []
+            for i, (n, key) in enumerate(items):
+                vals = []
+                for py, pq in periods:
+                    v = quarter_values(py, pq)[key]
+                    vals.extend([v, v / 2] if self.separate else [v])   # parent-only column is half the consolidated one
+                data.append({"norm_id": 100 + i, "field_name": n, "field_name_en": label_en if code != "KQKD" else None,
+                             "value": vals})
+            detail.append({"report_component_name": label_vi, "report_component_name_en": label_en, "data": data})
+        return {"title": {"data": title}, "detail": detail}
 
 
 def test_norm_and_pick_vietnamese_labels():
@@ -336,3 +368,86 @@ def test_minority_interest_outside_equity_before_2015_is_not_subtracted_twice():
     # identity not testable (no totals) -> previous behaviour: subtract
     q, _ = build_quarters([kq, mi, cc, _row("CDKT", "VỐN CHỦ SỞ HỮU", 600.0, 4, en="Owner's equity")])
     assert q[0]["equity_parent"] == 500.0 * C.FUND_UNIT
+
+
+# ---- the 2026 API move: new host, BCTT in one request, component tags, resumable backfill
+def test_financial_statement_url_is_the_live_host():
+    from urllib.parse import urlparse
+    host = urlparse(C.URL_FIN_REPORT).netloc
+    assert host == "ysradar.yuanta.com.vn"          # the old ysradarapi host no longer resolves: every call timed out
+    assert C.URL_FIN_REPORT.endswith("/api/v3/vietstock/financial_statement/report")
+    assert C.FUND_REPORT_ALL == "BCTT"
+
+
+def test_bctt_response_is_split_into_the_four_stored_components():
+    from backend.fundamentals_api import component_type
+    resp = FakeClient().report("BSR", C.FUND_REPORT_ALL, 2026, 4)
+    assert [component_type(c, C.FUND_REPORT_ALL) for c in resp["detail"]] == list(COMPONENTS)
+    rows = parse_report(resp, C.FUND_REPORT_ALL)
+    assert {r["report_type"] for r in rows} == set(COMPONENTS)      # tagged, not all filed under BCTT
+    stmt = build_statements(rows)
+    assert set(stmt["reports"]) == set(C.FUND_REPORTS)              # the storage schema is unchanged
+    # the valuation matcher must find the parent-profit line inside the income-statement block
+    cur = [r for r in rows if (r["year"], r["term"]) == (2026, 3)]
+    assert pick(cur, "net_income_parent")[0] == quarter_values(2026, 3)["ni_parent"]
+
+
+def test_consolidated_column_wins_over_the_parent_only_statement():
+    rows = parse_report(FakeClient(separate=True).report("BSR", C.FUND_REPORT_ALL, 2026, 4), C.FUND_REPORT_ALL)
+    cur = [r for r in rows if (r["year"], r["term"]) == (2026, 3)]
+    assert pick(cur, "net_income_parent")[0] == quarter_values(2026, 3)["ni_parent"]   # not the halved separate figure
+    assert len({(r["year"], r["term"]) for r in cur}) == len({(r["year"], r["term"]) for r in rows if (r["year"], r["term"]) == (2026, 3)})
+
+
+def test_page_size_and_multi_block_components():
+    """One report_type can answer with several blocks, and the page is 6 quarters (the API cap measured live)."""
+    from backend.fundamentals_api import FundamentalsClient, component_type
+    import inspect
+    assert C.FUND_PAGE_SIZE == 6
+    assert "page_size" in inspect.getsource(FundamentalsClient.report)
+    # cash flow arrives as two blocks, ratios as ten; both must land in the stored LCTT / CSTC buckets
+    assert component_type({"report_component_name_en": "CashFlow Indirect"}, "LCTT") == "LCTT"
+    assert component_type({"report_component_name_en": "CashFlow Direct"}, "LCTT") == "LCTT"
+    assert component_type({"report_component_name_en": "Valuation ratios"}, "CSTC") == "CSTC"
+    assert component_type({"report_component_name": "Chỉ số tài chính"}, "CSTC") == "CSTC"
+    assert component_type({"report_component_name_en": "Something new"}, "CDKT") == "CDKT"     # unknown -> requested type
+
+
+def test_six_quarter_pages_shrink_the_walk(data_dir):
+    """A 6-quarter page needs 12 windows for 2010->2026 instead of 15: the backfill is four reports x 12 requests."""
+    class SixClient(FakeClient):
+        def report(self, stock, rtype, y, q):
+            resp = super().report(stock, rtype, y, q)
+            title = resp["title"]["data"]
+            older = prev_quarter(int(title[-1]["year_period"]), int(title[-1]["term_code"][1:]))
+            title.append({"year_period": older[0], "term_code": f"Q{older[1]}", "period_end": f"{older[0]}-{older[1] * 3:02d}-28",
+                          "united_en": "Consolidated"})
+            for comp in resp["detail"]:
+                for item in comp["data"]:
+                    item["value"] = item["value"] + item["value"][-1:]
+            return resp
+
+    c = SixClient()
+    rows = walk_back(c, "ANV", "KQKD", (2026, 3), floor_year=2009)
+    periods = {(r["year"], r["term"]) for r in rows}
+    assert len(c.calls) == 12 and len(periods) == 72              # 6 quarters per window, 2026Q3 back to 2008Q4
+    assert min(periods)[0] <= 2010 and (2026, 3) in periods
+
+
+def test_full_backfill_is_resumable_and_sliceable(data_dir):
+    from backend.collect_fundamentals import history_complete, history_floor, main as collect_main
+    assert history_floor(None) is None and not history_complete(None)
+    assert not history_complete({"periods": [{"y": 2020, "q": 1}, {"y": 2026, "q": 3}]})      # only 6 years stored
+    assert history_complete({"periods": [{"y": 2009, "q": 1}, {"y": 2026, "q": 3}]})          # reaches the floor
+
+    # a symbol already walked back to the floor is not downloaded twenty years again, only refreshed
+    write_if_changed(data_dir / "stocks.json", [{"symbol": "ANV", "exchange": "HOSE", "type": "ST", "indexes": []}])
+    write_if_changed(data_dir / "statements" / "ANV.json", {"symbol": "ANV", "unit": "x", "reports": {}, "periods": [
+        {"y": 2009, "q": 1, "end": "2009-03-31", "pub": "2009-04-30"}, {"y": 2026, "q": 3, "end": "2026-09-30", "pub": "2026-10-30"}]})
+    c = FakeClient()
+    assert sync_symbol(c, "ANV", date(2026, 11, 19), full=True, checked={}).status in ("updated", "unchanged")
+    assert len(c.calls) == len(C.FUND_REPORTS)                 # refreshed through one window, history already at the floor
+
+    # --offset slices the universe so a multi-hour backfill can commit in pieces
+    write_if_changed(data_dir / "stocks.json", [{"symbol": s, "exchange": "HOSE", "type": "ST", "indexes": []} for s in ("AAA", "BBB", "CCC")])
+    assert collect_main(["--rebuild-only", "--offset", "1", "--limit", "1"]) == 0
