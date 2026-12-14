@@ -30,7 +30,8 @@ from pathlib import Path
 from . import config as C
 from .financials.history import PriceStore
 from .financials.industry import profile
-from .financials.pipeline import analyze_symbol, write_record
+from .financials.dictionary import METRICS
+from .financials.pipeline import STATUS, analyze_symbol, write_record
 from .financials.scoring import evaluate
 
 log = logging.getLogger("financials")
@@ -173,6 +174,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--no-prices", action="store_true", help="skip valuation history")
     ap.add_argument("--summary-only", action="store_true", help="do not write per-symbol files")
+    ap.add_argument("--write-only", help="build the whole universe for peer scoring, but write only these symbols")
+    ap.add_argument("--compact", action="store_true", help="publish-size records (statuses kept, long series dropped)")
+    ap.add_argument("--index", action="store_true", help="also write index.json describing the published set")
+    ap.add_argument("--summary-out", type=Path, help="where summary.json goes (default: <out>/summary.json)")
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
@@ -196,13 +201,37 @@ def main(argv: list[str] | None = None) -> int:
     rescore(records, SCORING_INPUTS)
 
     out_dir = args.out or OUT_DIR()
-    if not args.summary_only:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        for sym, rec in records.items():
-            write_record(rec, out_dir)
+    write_symbols = ({s.strip().upper() for s in args.write_only.split(",") if s.strip()}
+                     if args.write_only else set(records))
     smry = summary(records)
     smry["generated"] = max((r["generated"] for r in records.values()), default=None)
-    (out_dir / "summary.json").write_text(json.dumps(smry, ensure_ascii=False, indent=1) + "\n")
+
+    if not args.summary_only:
+        from .financials.pipeline import compact_record
+        out_dir.mkdir(parents=True, exist_ok=True)
+        published = sorted(write_symbols & set(records))
+        for sym in published:
+            write_record(compact_record(records[sym]) if args.compact else records[sym], out_dir)
+        if args.index:
+            (out_dir / "index.json").write_text(json.dumps({
+                "generated": smry["generated"],
+                "engine": "backend/financials",
+                "symbols": published,
+                "count": len(published),
+                "scored": sum(1 for s in published if records[s]["score"].get("status") == "OK"),
+                "peer_universe": len(records),
+                "peer_note": "scores use the peer set of the whole analysed universe, not only the published symbols",
+                "record": "one file per symbol: <SYM>.json (compact: statuses, provenance and chart series)",
+                "missing_is_zero": False,
+                "labels": {m.id: m.label for m in METRICS.values()},
+                "statuses": list(STATUS),
+                "docs": "docs/FUNDAMENTALS_ENGINE.md",
+            }, ensure_ascii=False, indent=1) + "\n")
+        print(f"  wrote {len(published)} records to {out_dir}")
+
+    summary_path = getattr(args, "summary_out", None) or (out_dir / "summary.json")
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(json.dumps(smry, ensure_ascii=False, indent=1) + "\n")
 
     print(f"analysed {len(records)}/{len(symbols)} symbols -> {out_dir}")
     print(f"  median coverage {smry['coverage']['median']} | scored {smry['scored']} | "

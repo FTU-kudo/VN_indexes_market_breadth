@@ -480,6 +480,47 @@ class TestHistory:
         assert store.close_on("TST", "2021-02-01") is None
 
 
+# ----------------------------------------------------------------------------- publication format
+class TestCompact:
+    def rec(self) -> dict:
+        s = corporate_statement(n=8)
+        s["reports"]["CDKT"].append(row(3063, "Vốn góp của chủ sở hữu", [100.0] * 8))
+        return analyze_symbol("TST", s)
+
+    def test_every_metric_is_still_accounted_for(self):
+        from backend.financials.pipeline import compact_record
+        full = self.rec()
+        small = compact_record(full)
+        seen = set(small["metrics"]) | set(small["missing"]) | set(small["not_applicable"])
+        assert seen == set(full["metrics"])
+        for mid, m in small["metrics"].items():
+            assert m["status"] == full["metrics"][mid]["status"]
+            assert (m.get("latest") or {}).get("value") == (full["metrics"][mid].get("latest") or {}).get("value")
+
+    def test_missing_metrics_keep_their_reason(self):
+        from backend.financials.pipeline import compact_record
+        small = compact_record(analyze("HPG"))
+        assert small["missing"]
+        assert all(isinstance(v, str) for v in small["missing"].values())
+
+    def test_charted_metrics_keep_a_short_series_and_the_rest_do_not(self):
+        from backend.financials.pipeline import compact_record
+        small = compact_record(self.rec(), series=12)
+        assert len(small["metrics"]["roe"]["values"]) <= 12
+        assert "values" not in small["metrics"].get("dividends_paid", {})
+
+    def test_compact_record_is_much_smaller(self):
+        import json
+        from backend.financials.pipeline import compact_record
+        full = self.rec()
+        assert len(json.dumps(compact_record(full))) < len(json.dumps(full)) * 0.6
+
+    def test_periods_become_a_list_of_end_dates(self):
+        from backend.financials.pipeline import compact_record
+        small = compact_record(self.rec())
+        assert all(isinstance(p, str) and p.endswith(("-03-31", "-06-30", "-09-30", "-12-31")) for p in small["periods"])
+
+
 # ----------------------------------------------------------------------------- end-to-end
 class TestPipeline:
     def test_full_record_for_a_synthetic_corporate(self):

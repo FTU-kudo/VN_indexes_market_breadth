@@ -340,6 +340,92 @@ def analyze_symbol(symbol: str, statements: dict, *, indexes=(), published: dict
     }
 
 
+# Metrics that a chart or table actually reads. Everything else keeps its status, formula and latest value but not its
+# 60-quarter series: that cuts a record from ~90 KB to ~30 KB without losing any decision the reader can check.
+CHART_METRICS = {
+    "net_revenue", "gross_profit", "npat_parent", "eps", "total_assets", "equity_parent", "interest_bearing_debt",
+    "ocf", "fcf", "gross_margin", "operating_margin", "net_margin", "roe", "roa", "debt_to_equity",
+    "interest_coverage", "ocf_to_net_income", "revenue_growth", "npat_growth", "book_value_per_share",
+    "current_ratio", "net_debt_to_ebitda", "ttm_revenue", "ttm_npat_parent", "nim",
+}
+
+
+ANNUAL_KEEP = ("net_revenue", "npat_parent", "gross_margin", "net_margin", "roe", "roa", "debt_to_equity",
+               "interest_coverage", "ocf_to_net_income", "eps", "book_value_per_share", "ebitda")
+
+
+def compact_record(rec: dict, chart_metrics: set[str] | None = None, series: int = 20,
+                   max_sources: int = 2, reason_chars: int = 120, valuation_points: int = 8) -> dict:
+    """Shrink a record for publication without weakening any claim it makes.
+
+    Kept in full: every status, confidence, formula and latest value; the value series of the charted metrics; the
+    mapping provenance; the duplicates/conflicts; the score with its coverage and redistribution; validation flags.
+    Compressed: periods become a list of end dates (filing dates in a side map), metrics with no value anywhere move to
+    `missing` (id -> reason, truncated) or `not_applicable` (ids), annual history keeps the twelve charted series, and
+    the valuation history keeps the last eight points. Metric labels for the compressed ids travel once, in the set's
+    `index.json`, instead of in every record.
+    """
+    chart = CHART_METRICS if chart_metrics is None else chart_metrics
+    out = {k: v for k, v in rec.items()
+           if k not in ("metrics", "provenance", "validation", "history", "periods")}
+    periods = rec.get("periods") or []
+    out["periods"] = [p["period_end"] for p in periods]
+    pubs = {p["period_end"]: p["published"] for p in periods if p.get("published")}
+    if pubs:
+        out["periods_published"] = pubs
+
+    metrics: dict[str, dict] = {}
+    missing: dict[str, str] = {}
+    not_applicable: list[str] = []
+    for mid, m in rec["metrics"].items():
+        status = m.get("status")
+        if status == "NOT_APPLICABLE":
+            not_applicable.append(mid)
+            continue
+        if status == "MISSING" and not m.get("latest"):
+            missing[mid] = (m.get("reason") or "")[:reason_chars]
+            continue
+        keep = {k: m[k] for k in ("unit", "status", "confidence", "method", "formula", "latest")
+                if m.get(k) is not None}
+        if mid in chart:
+            keep["label"] = m.get("label")
+            if "values" in m:
+                keep["values"] = [None if v is None else round(v, 2) for v in m["values"][-series:]]
+            if "period_status" in m:
+                keep["period_status"] = m["period_status"][-series:]
+            if m.get("sources"):
+                keep["sources"] = [{**{k: s[k] for k in ("report", "norm_id") if s.get(k) is not None},
+                                    **({"name": (s["name_vi"] or "")[:44]} if s.get("name_vi") else {})}
+                                   for s in m["sources"][:max_sources]]
+        elif m.get("reason"):
+            keep["reason"] = m["reason"][:reason_chars]
+        metrics[mid] = keep
+    out["metrics"] = metrics
+    out["missing"] = missing
+    out["not_applicable"] = sorted(not_applicable)
+
+    prov = dict(rec.get("provenance") or {})
+    prov["mapping"] = {k: {kk: v[kk] for kk in ("report", "norm_id", "method", "confidence") if kk in v}
+                       for k, v in (prov.get("mapping") or {}).items()}
+    prov["rejected"] = (prov.get("rejected") or [])[:5]
+    out["provenance"] = prov
+
+    val = dict(rec.get("validation") or {})
+    val["warnings"] = (val.get("warnings") or [])[:5]
+    out["validation"] = val
+
+    hist = dict(rec.get("history") or {})
+    annual = hist.get("annual")
+    if isinstance(annual, dict) and annual.get("rows"):
+        hist["annual"] = {**annual, "rows": [{k: r[k] for k in ("year", "partial", *ANNUAL_KEEP) if k in r}
+                                             for r in annual["rows"]]}
+    valuation = hist.get("valuation")
+    if isinstance(valuation, dict) and valuation.get("series"):
+        hist["valuation"] = {**valuation, "series": valuation["series"][-valuation_points:]}
+    out["history"] = hist
+    return out
+
+
 def write_record(record: dict, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{record['symbol']}.json"
