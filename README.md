@@ -171,3 +171,16 @@ every period key the API returns.
 - Partial collection failures do not discard successful symbols; the job still ends red if the benchmark failed or > 20% of requests failed.
 - Runs are serialised by a `concurrency` group; reruns are idempotent (files are rewritten only when bytes change, writes are atomic).
 - *Signals backtest* runs weekly (Saturday 10:00 Vietnam) or on demand: `python -m backend.signals_backtest --start 2015-01-01`. It rewrites `data/signals/validation.json`, which is what the validation badge on the Signal Analysis tab reads. A failing signals step never blocks the price data: the tab keeps the previous snapshot.
+
+## Fundamental analysis
+
+`backend/financials/` turns the stored statements into a traceable analysis record per symbol: a 100-metric dictionary,
+a mapping engine that resolves Vietnamese and English line names against the four provider templates, nine data
+statuses (missing is never zero), derived ratios with documented refusal rules, accounting validation, industry-aware
+coverage-gated scoring, and five-year history with deterioration/recovery signals. Read `docs/FUNDAMENTALS_ENGINE.md`
+for the method and `docs/examples/financials/` for one record per statement template.
+
+```bash
+python -m backend.analyze_fundamentals --symbols HPG,VCB --jobs 4   # one or many symbols
+pytest tests/test_financials.py -q                                   # 50 tests
+```

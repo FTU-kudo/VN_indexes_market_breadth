@@ -12,3 +12,7 @@ frontend/public/data/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Generated fundamental-analysis records: regenerable from data/statements (python -m backend.analyze_fundamentals).
+# Only the small summary and the reviewed examples are committed.
+/data/financials/

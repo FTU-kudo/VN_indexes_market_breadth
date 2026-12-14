@@ -99,3 +99,24 @@ exists.
   three endpoints above, no token.
 - **Forecast column.** `ForecastEPS`/`ForecastPE` per sector would give the dashboard a forward-looking number it has
   never had.
+
+## 6. Statement-level data quality (measured on the 1,341 stored files)
+
+The fundamental-analysis engine (`backend/financials/`, see `docs/FUNDAMENTALS_ENGINE.md`) had to reconcile the stored
+statements before it could compute a ratio. These are the gaps it hit, each measured across the whole corpus — they are
+the concrete items to raise with Yuanta, in the same form as sections 1–3.
+
+| # | Finding | Evidence | Effect |
+|---|---|---|---|
+| 1 | **The cash-flow statement (`LCTT`) is returned for one quarter of the year only** for 554 of 1,341 symbols (687 have all four quarters, 100 have two or three). | For 766 of 781 checked statements the `closing cash` line equals the **Q1 balance-sheet cash**, not the previous 31 December — so these are genuine Q1 statements, not annual figures in the wrong column. | OCF, capex, FCF and every cash-conversion ratio are unavailable or only quarterly-sparse for ~41% of the universe. A four-quarter TTM cannot be built, and the engine says so instead of extrapolating. |
+| 2 | **No statement notes in the feed.** | No debt-covenant, lease, related-party, contingency, impairment or segment detail in any `KQKD`/`CDKT`/`LCTT` payload. | Questions that need notes (off-balance-sheet debt, lease liabilities, one-offs, segments) can only be answered as "no source", never verified. |
+| 3 | **Duplicate aggregate blocks.** | The same concept appears twice with different `norm_id`s and slightly different values: HPG inventory `3006`/`3027`, VCB customer loans `4315`/`4348` and minority interest `4306`/`5699`, SSI contributed capital `4542`/`5422`, interest expense `5433`/`5441`, tax `4594`/`5479`, BVH equity `3097`/`3114`, PBT `3224`/`3226`. | Which block is authoritative is undocumented; the engine keeps the canonical id and records the twin and the size of the disagreement (`provenance.duplicates`). A note from Yuanta on which block is the audited one would remove the guesswork. |
+| 4 | **Pre-2013 balance sheets do not balance.** | `assets − (liabilities + equity)` deviates by 2–12% of assets in 2010–2012 for many symbols (VIC 2010: 12.4%, FPT 2010: 7.7%, HPG 2010: 2.3%). | Ratios that depend on equity in those years are flagged `WARN`/`INVALID` per period instead of being silently used. |
+| 5 | **No filing/publication date and no audited flag.** | The payload has no publish date and no reliable audited marker; `data/fundamentals/*.json` uses period end + the regulatory deadline. | "As-of" dates are assumptions, and the valuation history has to lag the TTM by a quarter to stay honest. |
+| 6 | **No corporate-action or share-count history.** | Shares are derived from contributed capital / 10,000 VND par value; no split/bonus/dividend history in the feed. | EPS and per-share figures across a split are not comparable; BVPS and P/E history cannot be made split-adjusted. |
+| 7 | **No bank-specific risk lines.** | The bank template exposes interest income/expense, NII, operating expenses, credit provision and loans, but no NPL, CASA, CAR, LDR or coverage ratio. | Bank analysis stops at NIM, cost-to-income (not derivable — total operating income is not a single line), provision-to-loans and ROE/ROA. NPL/CASA/CAR would need either a new endpoint or the notes in item 2. |
+| 8 | **`CSTC` (provider ratios) cannot be used as raw inputs.** | `CSTC` carries pre-computed concepts (revenue growth, TTM EPS, net margin), not statement lines. | The engine treats it as a cross-check only; mapping its rows onto statement metrics would conflate a ratio with a balance. |
+
+Measured status mix over the universe after these rules (100 metrics × 1,341 symbols): 27,902 `REPORTED`, 4,595 `MAPPED`,
+37,228 `DERIVED`, 8,404 `ESTIMATED`, 18,650 `PARTIALLY_AVAILABLE`, 35,572 `MISSING`, 1,634 `NOT_APPLICABLE`,
+115 `INVALID`, 0 `CONFLICTED`.

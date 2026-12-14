@@ -1,0 +1,145 @@
+{
+ "symbols": 1341,
+ "industries": {
+  "diversified": 994,
+  "consumer_staples": 26,
+  "bank": 30,
+  "materials": 45,
+  "securities": 43,
+  "insurance": 12,
+  "consumer_discretionary": 32,
+  "real_estate": 44,
+  "energy": 10,
+  "industrials": 81,
+  "utilities": 14,
+  "technology": 5,
+  "healthcare": 5
+ },
+ "metric_status_counts": {
+  "REPORTED": 27902,
+  "MAPPED": 4595,
+  "DERIVED": 37228,
+  "ESTIMATED": 8404,
+  "PARTIALLY_AVAILABLE": 18650,
+  "MISSING": 35572,
+  "NOT_APPLICABLE": 1634,
+  "CONFLICTED": 0,
+  "INVALID": 115
+ },
+ "coverage": {
+  "median": 0.788,
+  "p10": 0.425,
+  "p90": 0.806
+ },
+ "scored": 1101,
+ "insufficient_data": 240,
+ "score": {
+  "median": 52.0,
+  "p10": 25.4,
+  "p90": 71.5,
+  "top": [
+   [
+    95.9,
+    "PIV"
+   ],
+   [
+    92.7,
+    "DHA"
+   ],
+   [
+    87.9,
+    "ABW"
+   ],
+   [
+    87.3,
+    "VLB"
+   ],
+   [
+    86.6,
+    "ATG"
+   ],
+   [
+    85.7,
+    "SJS"
+   ],
+   [
+    85.3,
+    "DBD"
+   ],
+   [
+    84.4,
+    "VHM"
+   ],
+   [
+    84.1,
+    "BRR"
+   ],
+   [
+    84.0,
+    "MDG"
+   ]
+  ],
+  "bottom": [
+   [
+    9.5,
+    "AAM"
+   ],
+   [
+    9.2,
+    "SCC"
+   ],
+   [
+    9.2,
+    "FID"
+   ],
+   [
+    8.7,
+    "SGB"
+   ],
+   [
+    8.5,
+    "TOP"
+   ],
+   [
+    8.5,
+    "HSL"
+   ],
+   [
+    8.1,
+    "TVC"
+   ],
+   [
+    7.8,
+    "PV2"
+   ],
+   [
+    6.5,
+    "MIC"
+   ],
+   [
+    6.2,
+    "APS"
+   ]
+  ]
+ },
+ "validation": {
+  "balance_identity_flags": 3126,
+  "conflicted_metrics": 0
+ },
+ "industries_covered": [
+  "Bank",
+  "Consumer Discretionary",
+  "Consumer Staples",
+  "Diversified / unclassified",
+  "Energy",
+  "Healthcare",
+  "Industrials",
+  "Insurer",
+  "Materials",
+  "Real estate",
+  "Securities firm",
+  "Technology",
+  "Utilities"
+ ],
+ "generated": "2026-12-14T09:38:14+00:00"
+}
