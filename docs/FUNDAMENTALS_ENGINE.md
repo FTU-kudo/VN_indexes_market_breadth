@@ -279,8 +279,8 @@ top/bottom of the ranking is populated by operating companies rather than by dat
 * **Bank metrics** are limited by what the template exposes: NPL, CASA, CAR, LDR and coverage ratio are not line items
   in this feed, so they are not computed (and not approximated).
 * **CSTC** is not consumed; using provider ratios as cross-checks is a next step.
-* Generated records (~90 KB/symbol, 119 MB for the universe) are **not committed**; `data/financials/` is ignored and
-  the build is one command.
+* The full universe (~90 KB/symbol, 119 MB) is **not committed**; only the published VN100 set is (see §13), and the
+  build is one command.
 
 ## 12. Running it
 
@@ -293,3 +293,55 @@ pytest tests/test_financials.py -q
 ```
 
 Reviewed example records live in `docs/examples/financials/` (one per template: HPG, VCB, SSI, BVH).
+
+## 13. The published set (`data/financials/vn100/`)
+
+The engine only matters if its output reaches a reader, and the frontend reads `data/` over HTTP
+(`frontend/lib/data.ts`), so the published records are committed and redeploy with no rebuild:
+
+```
+data/financials/vn100/index.json     100 symbols, 100 metric labels, statuses, peer note  (~5 KB)
+data/financials/vn100/<SYM>.json     one compact record per VN100 constituent            (~37 KB)
+data/financials/vn100/summary.json   the universe run's headline numbers                (~3 KB)
+```
+
+**Why VN100.** The full universe is 119 MB, which does not belong in git. VN100 is the largest index whose 100
+records fit in a few megabytes, it covers all four statement templates, and it is the set a reader is most likely to
+look up. These 100 records are **peer-scored against the whole 1,341-symbol universe** (`index.json.peer_note`), not
+against each other, so the percentiles are the same ones the full run produces.
+
+**Why the record is compact.** `pipeline.compact_record` drops what a reader does not need and keeps what a claim
+depends on. Nothing about status, confidence, formula, provenance, validation or score changes:
+
+| kept in full | reduced |
+|---|---|
+| every metric's `status`, `confidence`, `method`, `formula`, `latest` value | `values` kept only for the 26 charted metrics, 20 points each |
+| mapping `provenance` (duplicates, conflicts, evidence scores) | period records become a list of end dates (`periods` + `periods_published`) |
+| `score` with every dimension, weight, input value and redistribution note | annual history limited to the 12 kept series |
+| `validation` (identity results, warnings) and `history.signals` | valuation series limited to the last 8 quarterly points |
+| missing metrics with their refusal `reason` (in `missing`) | metric labels live once in `index.json`, not 100× per record |
+
+Verbatim refusal is the point: a metric that could not be established appears in `missing` **with the reason**, and
+`not_applicable` lists the ids that do not apply to the company's template. The file also carries
+`missing_is_zero: false`, so a consumer that fills blanks with zero is doing so against an explicit statement that the
+blank means "unknown".
+
+**Reading it.** `frontend/components/AnalysisPanel.tsx` fetches `financials/vn100/<SYM>.json` (and `index.json` for the
+labels) and renders it inside the Stock analysis → Fundamentals tab: score with coverage floor, dimension bars,
+a KPI table where each row expands to its method, formula and source rows, the signals, and the balance-sheet
+identity result. For a symbol outside the set it states that plainly instead of showing an empty panel.
+
+**Regenerating.**
+
+```bash
+python -m backend.analyze_fundamentals --jobs 8 --compact --index \
+  --write-only "$(python -c 'import json;print(",".join(sorted(json.load(open("data/constituents.json"))["indexes"]["VN100"])))')" \
+  --out data/financials/vn100 --summary-out data/financials/vn100/summary.json
+```
+
+The run still analyses all 1,341 symbols (peer percentiles need the universe); `--write-only` decides which records
+land on disk. `.gitignore` ignores `/data/financials/*.json` and keeps the `vn100/` folder.
+
+**Limitations specific to the published set.** Membership is today's VN100, so the past is survivorship-biased — a
+company that left the index has no record here, and each record's own history goes back only as far as its statements
+do. The set ships whatever the engine knew at generation time (`generated` field); it is a snapshot, not a live feed.

@@ -14,5 +14,5 @@ __pycache__/
 .pytest_cache/
 
 # Generated fundamental-analysis records: regenerable from data/statements (python -m backend.analyze_fundamentals).
-# Only the small summary and the reviewed examples are committed.
-/data/financials/
+# The published VN100 set is committed (data/financials/vn100/); everything else the build writes at the top level is not.
+/data/financials/*.json

@@ -2,6 +2,7 @@
 "use client";
 import { BookOpen } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import AnalysisPanel from "@/components/AnalysisPanel";
 import LineChart, { Pt, Ser } from "@/components/LineChart";
 import { useTheme } from "@/components/ThemeProvider";
 import { Loading } from "@/components/Ui";
@@ -156,6 +157,8 @@ export default function FundamentalView({ sym }: { sym: string }) {
               Some stored report dates are invalid (1970). Run <b>Fundamentals update</b> with <b>rebuild_only</b> ticked to repair them; P/E and P/B stay blank until then.
             </div>
           )}
+          <AnalysisPanel symbol={sym} />
+
           <section className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
             <Card l="P/E (TTM)" v={fmt(kpi.last?.pe ?? null, 2)} n={kpi.last?.pe == null ? "loss-making or no data" : undefined} />
             <Card l="P/B" v={fmt(kpi.last?.pb ?? null, 2)} />
@@ -188,7 +191,7 @@ export default function FundamentalView({ sym }: { sym: string }) {
               </label>
               <input placeholder="Filter line items…" value={filter} onChange={(e) => setFilter(e.target.value)} className="w-52 text-sm" aria-label="Filter line items" />
             </div>
-            {tab === "LCTT" && <p className="text-xs text-amber-700 dark:text-amber-300">Cash-flow columns are labelled Q1 of each year and look like full-year totals, not quarterly figures.</p>}
+            {tab === "LCTT" && <p className="text-xs text-amber-700 dark:text-amber-300">For most symbols the provider returns the cash-flow statement for Q1 only — verified against the balance sheet (closing cash matches Q1, not the previous year end), so these are Q1 figures and there is no Q2–Q4 column to show.</p>}
             {stmt.loading ? <Loading what="statements" /> : stmt.data && tabs.length ? <StatementTable stmt={stmt.data} report={tab} count={count} filter={filter} />
               : <p className="text-sm text-slate-500">Statements are not stored for {sym} yet. Run <b>Fundamentals update</b> with “full” ticked to load them.</p>}
           </section>
@@ -205,7 +208,7 @@ export default function FundamentalView({ sym }: { sym: string }) {
               </div>
               <div className="space-y-1.5">
                 <p><b className="font-semibold text-slate-200">Assumed Filing Date:</b> Each report is applied from its assumed filing date (quarter-end + statutory filing deadline), so valuation ratios may reflect new earnings slightly after the actual release date.</p>
-                <p><b className="font-semibold text-slate-200">Cash Flow Basis:</b> Cash-flow statement figures may be reported on a year-to-date (YTD) cumulative basis.</p>
+                <p><b className="font-semibold text-slate-200">Cash Flow Basis:</b> The feed returns the cash-flow statement for Q1 only for many symbols, so OCF-based metrics are marked partially available rather than extrapolated.</p>
               </div>
             </div>
           </section>
