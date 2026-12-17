@@ -100,7 +100,7 @@ export type SignalSnapshot = {
 };
 
 export type SectorHeat = { sector: string; n: number; n_scored: number; median_score: number | null; pct_bullish: number | null; pct_critical: number | null };
-export type PickRow = Pick<SignalRow, "symbol" | "exchange" | "sector" | "entity_type" | "score" | "signal" | "confidence" | "setups" | "adv20_vnd" | "adv20_vol" | "zero_vol_days_20" | "liquidity_band" | "close" | "chg_pct" | "warnings"> & { drivers: string[] };
+export type PickRow = Pick<SignalRow, "symbol" | "exchange" | "sector" | "entity_type" | "score" | "signal" | "confidence" | "setups" | "adv20_vnd" | "adv20_vol" | "zero_vol_days_20" | "liquidity_band" | "close" | "chg_pct" | "warnings"> & { drivers: string[]; signal_cap?: string | null };
 
 export type SignalSummary = {
   as_of: string;
