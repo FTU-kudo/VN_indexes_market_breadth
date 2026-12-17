@@ -10,8 +10,8 @@ import { Loading, Page } from "@/components/Ui";
 import { useJSON } from "@/lib/data";
 import {
   CLASS_BADGE, CLASS_DOT, CLASS_LABEL, CLASS_MEANING, LIQUIDITY_BANDS, REGIME_LABEL, SETUP_LABEL, SEVERITY_BADGE, SignalChanges,
-  SignalClass, SignalRow, SignalSnapshot, SignalSummary, SignalValidation, ScoreHistory, classScoreTone, pct, scoreSeries, vnd,
-  warningLabel,
+  PickRow, SignalClass, SignalRow, SignalSnapshot, SignalSummary, SignalValidation, ScoreHistory, classScoreTone, pct,
+  scoreSeries, vnd, warningLabel,
 } from "@/lib/signals";
 
 type Tab = "opportunities" | "risks";
@@ -40,6 +40,8 @@ export default function SignalsPage() {
   // screener state
   const [q, setQ] = useState("");
   const [cls, setCls] = useState("");
+  // "Critical flags" is the sixth KPI card. It is a filter, not a class, so it gets its own flag.
+  const [critOnly, setCritOnly] = useState(false);
   const [ex, setEx] = useState("");
   const [sector, setSector] = useState("");
   const [setup, setSetup] = useState("");
@@ -63,8 +65,9 @@ export default function SignalsPage() {
     if (p.get("tab") === "risks") setTab("risks");
   }, []);
 
-  const rows = useMemo(() => (snap.data?.rows ?? []).filter((r) => r.score !== null), [snap.data]);
-  const bySymbol = useMemo(() => new Map(rows.map((r) => [r.symbol, r])), [rows]);
+  const allRows = useMemo(() => snap.data?.rows ?? [], [snap.data]);
+  const rows = useMemo(() => allRows.filter((r) => r.score !== null), [allRows]);
+  const bySymbol = useMemo(() => new Map(allRows.map((r) => [r.symbol, r])), [allRows]);
   const method = snap.data?.method;
   const validated = validation.data?.status === "validated";
 
@@ -85,6 +88,7 @@ export default function SignalsPage() {
     const out = rows.filter((r) => {
       if (term && !r.symbol.includes(term)) return false;
       if (cls && r.signal !== cls) return false;
+      if (critOnly && !(r.warnings ?? []).some((w) => w.severity === "critical")) return false;
       if (ex && r.exchange !== ex) return false;
       if (sector && r.sector !== sector) return false;
       if (setup && !(r.setups ?? []).includes(setup)) return false;
@@ -98,11 +102,11 @@ export default function SignalsPage() {
       const av = a[sort.k] as number | null, bv = b[sort.k] as number | null;
       return dir * ((av ?? -Infinity) - (bv ?? -Infinity));
     });
-  }, [rows, q, cls, ex, sector, setup, warning, liq, sort]);
+  }, [rows, q, cls, critOnly, ex, sector, setup, warning, liq, sort]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pageRows = filtered.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
-  const reset = () => { setQ(""); setCls(""); setEx(""); setSector(""); setSetup(""); setWarning(""); setLiq(""); setPage(0); };
+  const reset = () => { setQ(""); setCls(""); setCritOnly(false); setEx(""); setSector(""); setSetup(""); setWarning(""); setLiq(""); setPage(0); };
 
   const downloadCsv = () => {
     const head = ["symbol", "exchange", "sector", "entity_type", "close", "chg_pct", "adv20_vnd", "score", "signal", "confidence",
@@ -122,7 +126,30 @@ export default function SignalsPage() {
     URL.revokeObjectURL(a.href);
   };
 
-  const picks = tab === "opportunities" ? (summary.data?.opportunities ?? []) : (summary.data?.risks ?? []);
+  // A KPI card is a filter over the whole snapshot, not a different curated list: clicking "Bullish" must show the
+  // bullish names in this table too, otherwise the click looks like it did nothing. The tab buttons below return to
+  // the two curated top-25 lists.
+  const toPick = (r: SignalRow): PickRow => ({
+    symbol: r.symbol, exchange: r.exchange, sector: r.sector, entity_type: r.entity_type,
+    score: r.score, signal: r.signal, confidence: r.confidence, setups: r.setups ?? [],
+    adv20_vnd: r.adv20_vnd, adv20_vol: r.adv20_vol, zero_vol_days_20: r.zero_vol_days_20,
+    liquidity_band: r.liquidity_band, close: r.close, chg_pct: r.chg_pct,
+    warnings: r.warnings ?? [], drivers: (r.drivers ?? []).map((d) => d.factor),
+  });
+  const byScore = (a: SignalRow, b: SignalRow) =>
+    (b.score ?? -1) - (a.score ?? -1) || a.symbol.localeCompare(b.symbol);
+  const picks: PickRow[] = useMemo(() => {
+    if (critOnly) {
+      return allRows.filter((r) => (r.warnings ?? []).some((w) => w.severity === "critical"))
+        .sort(byScore).slice(0, 25).map(toPick);
+    }
+    if (cls) return rows.filter((r) => r.signal === cls).sort(byScore).slice(0, 25).map(toPick);
+    return tab === "opportunities" ? (summary.data?.opportunities ?? []) : (summary.data?.risks ?? []);
+  }, [critOnly, cls, tab, allRows, rows, summary.data]);
+  // Everything that matches the active filter, not just the 25 shown: "(922)" must not read as "(25)".
+  const pickTotal = critOnly
+    ? allRows.filter((r) => (r.warnings ?? []).some((w) => w.severity === "critical")).length
+    : cls ? rows.filter((r) => r.signal === cls).length : picks.length;
   const counts = summary.data?.counts ?? {};
   const coverage = summary.data?.coverage;
   const critical = summary.data?.warnings?.stocks_with_critical ?? 0;
@@ -184,40 +211,74 @@ export default function SignalsPage() {
         </span>
       </p>
 
-      {/* KPI cards */}
+      {/* KPI cards: each one filters the list below. Clicking the active card again clears the filter. */}
       <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-3 lg:grid-cols-6">
-        {CLASSES.map((c) => (
-          <button
-            key={c}
-            type="button"
-            onClick={() => { setTab(c === "bearish" || c === "avoid" ? "risks" : "opportunities"); setCls(c); setPage(0); }}
-            className="rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-left shadow-sm transition hover:border-slate-600"
-          >
-            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              <span className={`h-1.5 w-1.5 rounded-full ${CLASS_DOT[c]}`} /> {CLASS_LABEL[c]}
-            </div>
-            <div className="mt-0.5 text-xl font-extrabold tabular-nums text-slate-100">{counts[c] ?? "–"}</div>
-            <div className="truncate text-[10px] text-slate-500">{CLASS_MEANING[c]}</div>
-          </button>
-        ))}
-        <div className="rounded-xl border border-slate-800 bg-slate-900 p-2.5 shadow-sm">
+        {CLASSES.map((c) => {
+          const active = cls === c && !critOnly;
+          return (
+            <button
+              key={c}
+              type="button"
+              aria-pressed={active}
+              onClick={() => {
+                setCritOnly(false);
+                setCls(active ? "" : c);
+                setTab(c === "bearish" || c === "avoid" ? "risks" : "opportunities");
+                setPage(0);
+              }}
+              className={`rounded-xl border bg-slate-900 p-2.5 text-left shadow-sm transition ${
+                active
+                  ? "border-blue-400 ring-2 ring-blue-500/40 dark:border-blue-500"
+                  : "border-slate-800 hover:border-slate-600"
+              }`}
+            >
+              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                <span className={`h-1.5 w-1.5 rounded-full ${CLASS_DOT[c]}`} /> {CLASS_LABEL[c]}
+              </div>
+              <div className="mt-0.5 text-xl font-extrabold tabular-nums text-slate-100">{counts[c] ?? "–"}</div>
+              <div className="truncate text-[10px] text-slate-500">{CLASS_MEANING[c]}</div>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          aria-pressed={critOnly}
+          onClick={() => { setCritOnly(!critOnly); setCls(""); setPage(0); }}
+          className={`rounded-xl border bg-slate-900 p-2.5 text-left shadow-sm transition ${
+            critOnly ? "border-rose-400 ring-2 ring-rose-500/40 dark:border-rose-500" : "border-slate-800 hover:border-slate-600"
+          }`}
+        >
           <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
             <AlertTriangle className="h-3 w-3 text-rose-500" aria-hidden /> Critical flags
           </div>
           <div className="mt-0.5 text-xl font-extrabold tabular-nums text-rose-600 dark:text-rose-400">{critical}</div>
-          <div className="truncate text-[10px] text-slate-500">median confidence {medianConfidence === null ? "–" : medianConfidence.toFixed(0)}</div>
-        </div>
+          <div className="truncate text-[10px] text-slate-500">
+            {critOnly ? "showing them below" : `median confidence ${medianConfidence === null ? "–" : medianConfidence.toFixed(0)}`}
+          </div>
+        </button>
       </div>
 
       {/* Opportunities | Risks */}
       <section className="rounded-xl border border-slate-800 bg-slate-900 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 p-2.5">
+          {cls || critOnly ? (
+            <button
+              type="button"
+              onClick={() => { setCls(""); setCritOnly(false); setPage(0); }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+              title="Clear the class filter and return to the curated Opportunities / Risks lists"
+            >
+              {critOnly ? "Critical flags" : CLASS_LABEL[cls as SignalClass]}
+              <span className="tabular-nums opacity-70">({pickTotal})</span>
+              <X className="h-3 w-3" aria-hidden />
+            </button>
+          ) : (
           <div className="inline-flex rounded-lg border border-slate-700 p-0.5 text-[11px] font-bold">
             {(["opportunities", "risks"] as Tab[]).map((t) => (
               <button
                 key={t}
                 type="button"
-                onClick={() => setTab(t)}
+                onClick={() => { setTab(t); setCls(""); setCritOnly(false); setPage(0); }}
                 className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 capitalize ${tab === t ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"}`}
               >
                 {t === "opportunities" ? <TrendingUp className="h-3.5 w-3.5" aria-hidden /> : <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden />}
@@ -225,9 +286,15 @@ export default function SignalsPage() {
               </button>
             ))}
           </div>
+          )}
           <p className="text-[10px] text-slate-500">
-            Top 25 by score among names that pass the liquidity gate (ADV20 ≥ 1.0 bn VND, ≥ 50k shares, &lt; 2 dead
-            sessions in 20); risks also list bearish names too thin to exit. Click a row for the full breakdown.
+            {critOnly
+              ? <>Top 25 by score among the {critical} names carrying a critical flag. Click a row for the full breakdown.</>
+              : cls
+                ? <>Top 25 by score among {CLASS_LABEL[cls as SignalClass]} names ({counts[cls] ?? "–"} today); the full
+                    list is in the table below. Click a row for the full breakdown.</>
+                : <>Top 25 by score among names that pass the liquidity gate (ADV20 ≥ 1.0 bn VND, ≥ 50k shares, &lt; 2 dead
+                    sessions in 20); risks also list bearish names too thin to exit. Click a row for the full breakdown.</>}
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -248,7 +315,11 @@ export default function SignalsPage() {
                     <td className="font-bold text-slate-100">
                       {p.symbol} <span className="ml-1 text-[10px] font-normal text-slate-500">{p.exchange}</span>
                     </td>
-                    <td><span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${CLASS_BADGE[(p.signal ?? "neutral") as SignalClass]}`}>{CLASS_LABEL[(p.signal ?? "neutral") as SignalClass]}</span></td>
+                    <td>
+                      {p.signal === null
+                        ? <span className="text-[10px] text-slate-500">–</span>
+                        : <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${CLASS_BADGE[p.signal]}`}>{CLASS_LABEL[p.signal]}</span>}
+                    </td>
                     <td className={`text-right font-bold tabular-nums ${classScoreTone(p.score)}`}>{p.score === null ? "–" : p.score.toFixed(1)}</td>
                     <td className="text-right tabular-nums text-slate-400">{p.confidence === null ? "–" : p.confidence.toFixed(0)}</td>
                     <td className="text-right tabular-nums text-slate-300">{p.close === null ? "–" : p.close.toFixed(2)}</td>
@@ -270,7 +341,11 @@ export default function SignalsPage() {
                 );
               })}
               {picks.length === 0 ? (
-                <tr><td colSpan={10} className="py-4 text-center text-xs text-slate-500">No stock in this list today.</td></tr>
+                <tr><td colSpan={10} className="py-4 text-center text-xs text-slate-500">
+                  {critOnly ? "No stock carries a critical flag today."
+                    : cls ? `No stock is classed ${CLASS_LABEL[cls as SignalClass]} today.`
+                    : "No stock in this list today."}
+                </td></tr>
               ) : null}
             </tbody>
           </table>
@@ -305,7 +380,7 @@ export default function SignalsPage() {
                 <option key={v} value={v}>{l}</option>
               ))}
             </select>
-            {(q || cls || ex || sector || setup || warning || liq) ? (
+            {(q || cls || critOnly || ex || sector || setup || warning || liq) ? (
               <button type="button" onClick={reset} className="inline-flex items-center gap-1 rounded border border-slate-700 px-1.5 py-1 text-[11px] text-slate-300 hover:border-slate-500">
                 <X className="h-3 w-3" aria-hidden /> Clear
               </button>
