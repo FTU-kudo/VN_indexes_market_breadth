@@ -133,19 +133,28 @@ export default function SignalsPage() {
     symbol: r.symbol, exchange: r.exchange, sector: r.sector, entity_type: r.entity_type,
     score: r.score, signal: r.signal, confidence: r.confidence, setups: r.setups ?? [],
     adv20_vnd: r.adv20_vnd, adv20_vol: r.adv20_vol, zero_vol_days_20: r.zero_vol_days_20,
-    liquidity_band: r.liquidity_band, close: r.close, chg_pct: r.chg_pct,
+    liquidity_band: r.liquidity_band, close: r.close, chg_pct: r.chg_pct, signal_cap: r.signal_cap ?? null,
     warnings: r.warnings ?? [], drivers: (r.drivers ?? []).map((d) => d.factor),
   });
-  const byScore = (a: SignalRow, b: SignalRow) =>
+  const nCritical = (r: SignalRow) => (r.warnings ?? []).filter((w) => w.severity === "critical").length;
+  const nWarnings = (r: SignalRow) => (r.warnings ?? []).filter((w) => w.severity !== "info").length;
+  const byScoreDesc = (a: SignalRow, b: SignalRow) =>
     (b.score ?? -1) - (a.score ?? -1) || a.symbol.localeCompare(b.symbol);
+  const byScoreAsc = (a: SignalRow, b: SignalRow) =>
+    (a.score ?? 101) - (b.score ?? 101) || a.symbol.localeCompare(b.symbol);
+  // A critical-flag list sorted by score descending opens on the *best* scorers, which is the opposite of what a risk
+  // list is for: the names at the top (JOS 80.7, PTE 70.8) are only Neutral because the critical flag capped them.
+  // Same order the backend uses for summary.risks: most criticals, then most warnings, then lowest score.
+  const byRisk = (a: SignalRow, b: SignalRow) =>
+    nCritical(b) - nCritical(a) || nWarnings(b) - nWarnings(a) || byScoreAsc(a, b);
+  const riskSide = cls === "bearish" || cls === "avoid";
   const picks: PickRow[] = useMemo(() => {
     if (critOnly) {
-      return allRows.filter((r) => (r.warnings ?? []).some((w) => w.severity === "critical"))
-        .sort(byScore).slice(0, 25).map(toPick);
+      return allRows.filter((r) => nCritical(r) > 0).sort(byRisk).slice(0, 25).map(toPick);
     }
-    if (cls) return rows.filter((r) => r.signal === cls).sort(byScore).slice(0, 25).map(toPick);
+    if (cls) return rows.filter((r) => r.signal === cls).sort(riskSide ? byScoreAsc : byScoreDesc).slice(0, 25).map(toPick);
     return tab === "opportunities" ? (summary.data?.opportunities ?? []) : (summary.data?.risks ?? []);
-  }, [critOnly, cls, tab, allRows, rows, summary.data]);
+  }, [critOnly, cls, riskSide, tab, allRows, rows, summary.data]);
   // Everything that matches the active filter, not just the 25 shown: "(922)" must not read as "(25)".
   const pickTotal = critOnly
     ? allRows.filter((r) => (r.warnings ?? []).some((w) => w.severity === "critical")).length
@@ -289,10 +298,12 @@ export default function SignalsPage() {
           )}
           <p className="text-[10px] text-slate-500">
             {critOnly
-              ? <>Top 25 by score among the {critical} names carrying a critical flag. Click a row for the full breakdown.</>
+              ? <>Worst first: the top 25 of the {critical} names carrying a critical flag, ordered by number of critical
+                  warnings then lowest score. A critical flag caps the class at Neutral whatever the score says. Click a
+                  row for the full breakdown.</>
               : cls
-                ? <>Top 25 by score among {CLASS_LABEL[cls as SignalClass]} names ({counts[cls] ?? "–"} today); the full
-                    list is in the table below. Click a row for the full breakdown.</>
+                ? <>{riskSide ? "Worst" : "Top"} 25 by score among {CLASS_LABEL[cls as SignalClass]} names ({counts[cls] ?? "–"} today);
+                    the full list is in the table below. Click a row for the full breakdown.</>
                 : <>Top 25 by score among names that pass the liquidity gate (ADV20 ≥ 1.0 bn VND, ≥ 50k shares, &lt; 2 dead
                     sessions in 20); risks also list bearish names too thin to exit. Click a row for the full breakdown.</>}
           </p>
@@ -319,6 +330,16 @@ export default function SignalsPage() {
                       {p.signal === null
                         ? <span className="text-[10px] text-slate-500">–</span>
                         : <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${CLASS_BADGE[p.signal]}`}>{CLASS_LABEL[p.signal]}</span>}
+                      {(row?.signal_cap ?? p.signal_cap) ? (
+                        <span
+                          title={(row?.signal_cap ?? p.signal_cap) === "untradeable"
+                            ? "Capped at Neutral: ADV20 is below the untradeable threshold, so the score is shown but the class cannot be bullish."
+                            : "Capped at Neutral: a critical warning applies, whatever the score says."}
+                          className="ml-1 rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
+                        >
+                          capped
+                        </span>
+                      ) : null}
                     </td>
                     <td className={`text-right font-bold tabular-nums ${classScoreTone(p.score)}`}>{p.score === null ? "–" : p.score.toFixed(1)}</td>
                     <td className="text-right tabular-nums text-slate-400">{p.confidence === null ? "–" : p.confidence.toFixed(0)}</td>
@@ -404,7 +425,21 @@ export default function SignalsPage() {
               {pageRows.map((r) => (
                 <tr key={r.symbol} className="cursor-pointer border-t border-slate-800/70 hover:bg-slate-950" onClick={() => setSelected(r)}>
                   <td className="font-bold text-slate-100">{r.symbol} <span className="ml-1 text-[10px] font-normal text-slate-500">{r.exchange}</span></td>
-                  <td><span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${CLASS_BADGE[(r.signal ?? "neutral") as SignalClass]}`}>{CLASS_LABEL[(r.signal ?? "neutral") as SignalClass]}</span></td>
+                  <td className="whitespace-nowrap">
+                    {r.signal === null
+                      ? <span className="text-[10px] text-slate-500">–</span>
+                      : <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${CLASS_BADGE[r.signal]}`}>{CLASS_LABEL[r.signal]}</span>}
+                    {r.signal_cap ? (
+                      <span
+                        title={r.signal_cap === "untradeable"
+                          ? "Capped at Neutral: ADV20 is below the untradeable threshold."
+                          : "Capped at Neutral: a critical warning applies, whatever the score says."}
+                        className="ml-1 rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
+                      >
+                        capped
+                      </span>
+                    ) : null}
+                  </td>
                   <td className={`text-right font-bold tabular-nums ${classScoreTone(r.score)}`}>{r.score === null ? "–" : r.score.toFixed(1)}</td>
                   <td className="text-right tabular-nums text-slate-400">{r.confidence === null ? "–" : r.confidence.toFixed(0)}</td>
                   {["trend", "momentum", "rel_strength", "flow", "value_quality", "risk"].map((k) => (
