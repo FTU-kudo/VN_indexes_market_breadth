@@ -198,8 +198,8 @@ Confidence answers "how much of this row is actually measurable", not "how likel
 `100 × (0.40 × available family weight + 0.20 × liquidity + 0.25 × family agreement + 0.15 × regime alignment)`
 
 - **liquidity**: liquid 1.0 / illiquid 0.6 / untradeable 0.3 / unknown 0.3.
-- **low-band penalty (method 1.1.0)**: a name in the `low` band (ADV20 1.0–3.0 bn VND or 50k–100k shares) has its
-  confidence multiplied by 0.9 and capped at 80. The penalty hits confidence, never the score — liquidity gates and
+- **thin-tape penalty (method 1.1.0)**: any name below the `tradeable` band (ADV20 < 3.0 bn VND or < 100k shares,
+  including the `illiquid` band) has its confidence multiplied by 0.9 and capped at 80. The penalty hits confidence, never the score — liquidity gates and
   annotates, it does not quietly rewrite the ranking. See `docs/LIQUIDITY.md` §3.4.
 - **agreement**: share of the available family weight whose family score sits on the same side of 50 as the composite.
 - **regime alignment**: 1.0 when the class agrees with the regime (bullish in risk-on, below-50 in risk-off), else 0.8.

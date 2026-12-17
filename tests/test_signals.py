@@ -644,14 +644,17 @@ def test_opportunity_gate_needs_value_volume_and_clean_sessions():
     assert not S.opportunity_gate(float("nan"), 500_000, 0)
 
 
-def test_confidence_penalty_hits_the_low_band_only():
-    conf = pd.Series({"A": 95.0, "B": 70.0, "C": 95.0, "D": 95.0})
-    band = pd.Series({"A": "low", "B": "low", "C": "tradeable", "D": "illiquid"})
+def test_confidence_penalty_hits_everything_below_tradeable():
+    conf = pd.Series({"A": 95.0, "B": 70.0, "C": 95.0, "D": 95.0, "E": 95.0})
+    band = pd.Series({"A": "low", "B": "low", "C": "tradeable", "D": "illiquid", "E": "institutional"})
     out = S.apply_liquidity_confidence_penalty(conf, band)
     assert out["A"] == pytest.approx(C.SIGNAL_LOW_LIQ_CONF_CAP)   # 95 x 0.9 = 85.5, capped at 80
     assert out["B"] == pytest.approx(63.0)
     assert out["C"] == pytest.approx(95.0)
-    assert out["D"] == pytest.approx(95.0)
+    # A 2 bn name in 30k shares is tier `liquid` but band `illiquid`; the confidence must still be marked down,
+    # otherwise a thin float keeps the same confidence as a 300 bn blue chip.
+    assert out["D"] == pytest.approx(C.SIGNAL_LOW_LIQ_CONF_CAP)
+    assert out["E"] == pytest.approx(95.0)
 
 
 def test_false_breakout_guard_damps_volume_factors_halfway_to_neutral():

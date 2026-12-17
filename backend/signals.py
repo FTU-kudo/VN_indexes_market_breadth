@@ -569,14 +569,16 @@ def damp_percentiles(pct: Mapping[str, pd.DataFrame], mask: pd.DataFrame,
 
 
 def apply_liquidity_confidence_penalty(conf: pd.Series, band: pd.Series) -> pd.Series:
-    """Low-band confidence penalty: x0.9 and never above 80 for names trading 1.0-3.0 bn VND a day.
+    """Thin-tape confidence penalty: x0.9 and never above 80 unless the name is `tradeable` or better.
 
     RSI, RS20 and volume signals on a thin tape produce more false positives than the same numbers on a deep one, so
-    the confidence (not the score) is marked down. Names in the `illiquid` band are already capped at Neutral by the
-    class cap and are not double-penalised here.
+    the confidence (not the score) is marked down. Anything below `tradeable` is penalised - including `illiquid`,
+    which is not "already covered" by the tier weight: a name can trade 2 bn VND a day (tier `liquid`) in 30k shares
+    (band `illiquid`), and that is exactly the case the confidence number must not flatter.
     """
     out = pd.to_numeric(conf, errors="coerce").copy()
-    low = band.reindex(out.index).eq("low").fillna(False)
+    thin = ~band.reindex(out.index).isin(("tradeable", "institutional")).fillna(False)
+    low = thin.fillna(False)
     out[low] = (out[low] * C.SIGNAL_LOW_LIQ_CONF_MULT).clip(upper=C.SIGNAL_LOW_LIQ_CONF_CAP)
     return out
 
