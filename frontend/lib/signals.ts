@@ -5,6 +5,21 @@ export type SignalClass = "strong_bullish" | "bullish" | "neutral" | "bearish" |
 export type Severity = "critical" | "warning" | "info";
 
 export type SignalWarning = { code: string; severity: Severity; text: string; value?: number | null };
+/** Codes that read badly as-is in a badge; everything else is displayed verbatim (VOL_SPIKE, HIGH_LEVERAGE...). */
+export const WARNING_LABEL: Record<string, string> = {
+  LOW_LIQUIDITY: "LOW LIQUIDITY",
+  EXIT_RISK: "ILLIQUID / EXIT RISK",
+};
+export const warningLabel = (code: string) => WARNING_LABEL[code] ?? code;
+/** Liquidity vocabulary shared with backend/liquidity.py and the Screener. */
+export const LIQUIDITY_BANDS = ["institutional", "tradeable", "low", "illiquid", "unknown"] as const;
+export const BAND_BADGE: Record<string, string> = {
+  institutional: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300",
+  tradeable: "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/40 dark:text-sky-300",
+  low: "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300",
+  illiquid: "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-300",
+  unknown: "border-slate-700 bg-slate-950 text-slate-400",
+};
 export type SignalDriver = { factor: string; family: string; percentile: number | null; contribution: number | null };
 
 export type SignalRow = {
@@ -16,6 +31,9 @@ export type SignalRow = {
   close: number | null;
   chg_pct: number | null;
   adv20_vnd: number | null;
+  adv20_vol: number | null;
+  zero_vol_days_20: number | null;
+  liquidity_band: string;
   score: number | null;
   signal: SignalClass | null;
   confidence: number | null;
@@ -49,7 +67,18 @@ export type SignalMethod = {
   min_total_weight: number;
   class_thresholds: Record<string, number>;
   hysteresis: { margin_points: number; sessions: number };
-  liquidity: { min_adv_vnd: number; untradeable_adv_vnd: number; zero_volume_days: number };
+  liquidity: {
+    window?: number;
+    average?: string;
+    min_adv_vnd: number;
+    untradeable_adv_vnd: number;
+    zero_volume_days: number;
+    bands?: Record<string, { adv_vnd: number; adv_vol: number; zero_volume_days?: number }>;
+    opportunity_gate?: { adv_vnd: number; adv_vol: number; max_zero_volume_days: number };
+    low_band_confidence?: { multiplier: number; cap: number };
+    false_breakout_guard?: { adv_vnd: number; damp: number; factors: string[] };
+    exit_risk_adv_vnd?: number;
+  };
   eligibility: { min_bars_full: number; min_bars_technical: number; halted_sessions: number };
   price_limits: Record<string, number>;
   price_limits_note: string;
@@ -71,13 +100,14 @@ export type SignalSnapshot = {
 };
 
 export type SectorHeat = { sector: string; n: number; n_scored: number; median_score: number | null; pct_bullish: number | null; pct_critical: number | null };
-export type PickRow = Pick<SignalRow, "symbol" | "exchange" | "sector" | "entity_type" | "score" | "signal" | "confidence" | "setups" | "adv20_vnd" | "close" | "chg_pct" | "warnings"> & { drivers: string[] };
+export type PickRow = Pick<SignalRow, "symbol" | "exchange" | "sector" | "entity_type" | "score" | "signal" | "confidence" | "setups" | "adv20_vnd" | "adv20_vol" | "zero_vol_days_20" | "liquidity_band" | "close" | "chg_pct" | "warnings"> & { drivers: string[] };
 
 export type SignalSummary = {
   as_of: string;
   method_version: string;
   counts: Record<string, number>;
-  coverage: { total: number; eligible: number; excluded: Record<string, number>; illiquid: number; untradeable: number };
+  coverage: { total: number; eligible: number; excluded: Record<string, number>; illiquid: number; untradeable: number;
+              bands?: Record<string, number>; opportunity_eligible?: number };
   warnings: { by_code: Record<string, number>; by_severity: Record<string, number>; stocks_with_critical: number };
   sector_heat: SectorHeat[];
   opportunities: PickRow[];

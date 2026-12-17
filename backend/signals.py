@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from . import config as C
+from . import liquidity as L
 from .field_map import norm, norm_en
 from .indicators import parabolic_sar, supertrend
 from .valuation import prepare_fundamentals
@@ -479,14 +480,105 @@ def rank_factor(raw: pd.DataFrame, direction: int, eligible: pd.DataFrame,
 
 # ===================================================================================== eligibility and liquidity
 def adv_panel(c: pd.DataFrame, v: pd.DataFrame, n: int = 20, unit: float | None = None) -> pd.DataFrame:
-    """Median daily traded value in VND over the last `n` sessions (close x 1,000 x volume)."""
+    """ADV20: 20-session simple average of daily traded value in VND (close x 1,000 x volume).
+
+    Same definition as `backend/liquidity.py` and the Screener's `adv20_val_bn` column - one number, three places.
+    It replaced a 20-session *median* in method 1.1.0 so the Screener, the gate and the warnings cannot disagree.
+    """
     unit = C.PRICE_UNIT_VND if unit is None else unit
-    value = c * unit * v
-    return value.rolling(n, min_periods=max(5, n // 2)).median()
+    return L.adv_value(c, v, window=n, unit=unit)
+
+
+def adv_volume_panel(v: pd.DataFrame, n: int = 20) -> pd.DataFrame:
+    """ADV20 in shares: 20-session simple average of daily volume."""
+    return L.adv_volume(v, window=n)
 
 
 def zero_volume_panel(v: pd.DataFrame, n: int = 20) -> pd.DataFrame:
-    return (v.fillna(0) <= 0).astype("float64").rolling(n, min_periods=5).sum()
+    """Sessions with no trade in the last `n` (volume <= 0 or missing)."""
+    return L.zero_volume_days(v, window=n)
+
+
+def liquidity_band(adv: pd.Series, adv_vol: pd.Series, zero_days: pd.Series) -> pd.Series:
+    """Liquidity band for one date (see backend/liquidity.py: institutional / tradeable / low / illiquid)."""
+    return L.classify(adv, adv_vol, zero_days)
+
+
+def opportunity_gate(adv_vnd: float | None, adv_vol: float | None, zero_days: float | None) -> bool:
+    """The Opportunities gate: a name must trade >= 1.0 bn VND and >= 50k shares a day with fewer than 2 dead sessions.
+
+    Deliberately stricter on the zero-volume count than the `illiquid` band (3): a stock that already has two
+    no-trade sessions in a month cannot be bought or sold in size on the day it is recommended.
+    """
+    if adv_vnd is None or adv_vol is None or zero_days is None:
+        return False
+    for x in (adv_vnd, adv_vol, zero_days):
+        if isinstance(x, float) and not math.isfinite(x):
+            return False
+    return (float(adv_vnd) >= C.SIGNAL_OPP_ADV_VND and float(adv_vol) >= C.SIGNAL_OPP_ADV_VOL
+            and float(zero_days) < C.SIGNAL_OPP_MAX_ZERO_DAYS)
+
+
+def exit_risk_applies(adv_vnd: float | None, cls: int) -> bool:
+    """ILLIQUID / EXIT RISK: a bearish (1) or avoid (0) name whose ADV20 is below 0.5 bn VND.
+
+    Surfaced in the Risks list even though the stock is far too small for the Opportunities gate - that is the point:
+    a position that cannot be exited is a risk, and excluding it from both lists hides it.
+    """
+    if adv_vnd is None or (isinstance(adv_vnd, float) and not math.isfinite(adv_vnd)) or cls < 0:
+        return False
+    return float(adv_vnd) < C.SIGNAL_EXIT_RISK_ADV_VND and cls <= 1
+
+
+def false_breakout_mask(hv_ratio: pd.DataFrame | None, adv: pd.DataFrame | None,
+                        ratio: float | None = None) -> pd.DataFrame:
+    """True where VOL_SPIKE fires (HV20/HV60 > ratio) on a name trading below 3.0 bn VND a day.
+
+    The guard exists because the two conditions mean different things apart: volatility expansion is a real event,
+    but on a thin tape it is one order moving a shallow book rather than a change in who owns the stock.
+    """
+    if hv_ratio is None or adv is None:
+        cols = [] if adv is None else list(adv.columns)
+        idx = [] if adv is None else adv.index
+        return pd.DataFrame(False, index=idx, columns=cols)
+    ratio = C.SIGNAL_VOL_SPIKE_RATIO if ratio is None else float(ratio)
+    spike = (hv_ratio > ratio).fillna(False).astype(bool)
+    thin = (adv < C.SIGNAL_FBREAK_ADV_VND).fillna(False).astype(bool)
+    return (spike & thin).reindex(index=adv.index, columns=adv.columns, fill_value=False)
+
+
+def damp_percentiles(pct: Mapping[str, pd.DataFrame], mask: pd.DataFrame,
+                     names: Iterable[str], factor: float | None = None) -> dict[str, pd.DataFrame]:
+    """Shrink the distance from the neutral percentile (50) of `names` where `mask` is True.
+
+    A volume spike on an illiquid tape is not evidence of accumulation: it is one order moving a thin book. The
+    volume-derived factors are therefore pulled halfway back to neutral (p' = 50 + factor x (p - 50)) instead of
+    being deleted, so the name still carries the other three flow factors and the other families unchanged.
+    """
+    factor = C.SIGNAL_FBREAK_DAMP if factor is None else float(factor)
+    out = dict(pct)
+    for name in names:
+        panel = out.get(name)
+        if panel is None or mask is None or mask.empty:
+            continue
+        m = mask.reindex(index=panel.index, columns=panel.columns).fillna(False).to_numpy(dtype=bool)
+        arr = panel.to_numpy(dtype="float64", copy=True)
+        arr[m] = 50.0 + factor * (arr[m] - 50.0)
+        out[name] = pd.DataFrame(arr, index=panel.index, columns=panel.columns).astype(panel.dtypes.iloc[0])
+    return out
+
+
+def apply_liquidity_confidence_penalty(conf: pd.Series, band: pd.Series) -> pd.Series:
+    """Low-band confidence penalty: x0.9 and never above 80 for names trading 1.0-3.0 bn VND a day.
+
+    RSI, RS20 and volume signals on a thin tape produce more false positives than the same numbers on a deep one, so
+    the confidence (not the score) is marked down. Names in the `illiquid` band are already capped at Neutral by the
+    class cap and are not double-penalised here.
+    """
+    out = pd.to_numeric(conf, errors="coerce").copy()
+    low = band.reindex(out.index).eq("low").fillna(False)
+    out[low] = (out[low] * C.SIGNAL_LOW_LIQ_CONF_MULT).clip(upper=C.SIGNAL_LOW_LIQ_CONF_CAP)
+    return out
 
 
 def bar_count_panel(c: pd.DataFrame) -> pd.DataFrame:
@@ -504,7 +596,11 @@ def halted_panel(c: pd.DataFrame, sessions: int | None = None) -> pd.DataFrame:
 
 
 def liquidity_tier(adv: pd.Series) -> pd.Series:
-    """liquid / illiquid / untradeable from the 20-session median traded value."""
+    """Class-cap tier: liquid (>= 1.0 bn) / illiquid / untradeable (< 0.1 bn) from ADV20 value.
+
+    This is the tier that caps the class (untradeable -> Neutral) and feeds confidence; the five-band
+    `liquidity_band()` above is the display/filter vocabulary used by both tabs.
+    """
     out = pd.Series("unknown", index=adv.index, dtype="object")
     a = pd.to_numeric(adv, errors="coerce")
     out[a >= C.SIGNAL_MIN_ADV_VND] = "liquid"
@@ -696,6 +792,7 @@ def compute_panels(P: Mapping[str, pd.DataFrame], bench: pd.Series | None = None
         out["gap_pct"] = (safe_div(o, c.shift(1)) - 1) * 100
         out["down_streak"] = _down_streak(safe_div(c, c.shift(1)) - 1)
         out["adv20"] = adv_panel(c, v)
+        out["adv20_vol"] = adv_volume_panel(v)
         out["zero_volume_days"] = zero_volume_panel(v)
         out["sessions_since_bar"] = sessions_since_bar(c)
         if exchange:
@@ -943,6 +1040,12 @@ WARNING_SPECS: tuple[dict, ...] = (
      f"text": f"Median 20-session traded value is below {C.SIGNAL_MIN_ADV_VND / 1e9:.1f} billion VND."},
     {"code": "ZERO_VOLUME_DAYS", "group": "Liquidity", "severity": "warning",
      f"text": f"{C.SIGNAL_ILLIQ_ZERO_VOL_DAYS} or more zero-volume sessions in the last 20."},
+    {"code": "LOW_LIQUIDITY", "group": "Liquidity", "severity": "warning",
+     f"text": f"ADV20 is below {C.SIGNAL_LOW_LIQ_ADV_VND / 1e9:.1f} bn VND or {C.SIGNAL_LOW_LIQ_ADV_VOL:,} shares "
+             f"a day: technical levels and volume signals are less reliable and slippage is higher."},
+    {"code": "EXIT_RISK", "group": "Liquidity", "severity": "warning",
+     f"text": f"Bearish or avoid with ADV20 below {C.SIGNAL_EXIT_RISK_ADV_VND / 1e9:.1f} bn VND: a position cannot "
+             f"be exited in size without moving the price."},
     {"code": "HALTED", "group": "Status", "severity": "critical",
      f"text": f"No price bar in the last {C.SIGNAL_HALTED_SESSIONS} sessions."},
     {"code": "TRADING_STATUS", "group": "Status", "severity": "critical",
@@ -974,6 +1077,7 @@ def warning_flags(c: pd.DataFrame, o: pd.DataFrame,
                   h: pd.DataFrame, l: pd.DataFrame, v: pd.DataFrame,
                   exchange: Mapping[str, str], entity: Mapping[str, str],
                   adv: pd.DataFrame, zero_days: pd.DataFrame, halted: pd.DataFrame,
+                  adv_vol: pd.DataFrame | None = None,
                   fund: Mapping[str, Mapping[str, np.ndarray]] | None = None,
                   pe: pd.DataFrame | None = None, pb: pd.DataFrame | None = None,
                   sector_of: Mapping[str, str] | None = None) -> dict[str, pd.DataFrame]:
@@ -1011,6 +1115,12 @@ def warning_flags(c: pd.DataFrame, o: pd.DataFrame,
     ret20 = safe_div(c, c.shift(20)) - 1
     flags["DISTRIBUTION"] = ((obv - obv.shift(20) < 0) & (ret20 >= -0.03)).fillna(False)
     flags["ILLIQUID"] = ((adv < C.SIGNAL_MIN_ADV_VND) | (zero_days >= C.SIGNAL_ILLIQ_ZERO_VOL_DAYS)).fillna(False)
+    # LOW_LIQUIDITY is the milder, share-aware flag: it covers the 1.0-3.0 bn band and names whose value looks
+    # adequate but whose share count is thin. EXIT_RISK needs the class, so it is added per row in the pipeline.
+    low = (adv < C.SIGNAL_LOW_LIQ_ADV_VND).fillna(False)
+    if adv_vol is not None:
+        low = low | (adv_vol < C.SIGNAL_LOW_LIQ_ADV_VOL).fillna(False)
+    flags["LOW_LIQUIDITY"] = low
     flags["ZERO_VOLUME_DAYS"] = (zero_days >= C.SIGNAL_ILLIQ_ZERO_VOL_DAYS).fillna(False)
     flags["HALTED"] = halted.fillna(False)
     if fund:
@@ -1139,6 +1249,18 @@ def warning_details(symbol: str, flags: Mapping[str, pd.DataFrame], date: pd.Tim
         elif code == "ZERO_VOLUME_DAYS":
             value = g("zero_volume_days")
             text = f"{int(value)} zero-volume sessions in the last 20." if value is not None else text
+        elif code == "LOW_LIQUIDITY":
+            value = g("adv20")
+            vol = g("adv20_vol")
+            if value is not None and vol is not None:
+                text = (f"ADV20 is {_fmt_vnd(value)} ({vol:,.0f} shares a day): inside the "
+                        f"{C.SIGNAL_LOW_LIQ_ADV_VND / 1e9:.0f} bn caution band.")
+            elif value is not None:
+                text = f"ADV20 is {_fmt_vnd(value)}."
+        elif code == "EXIT_RISK":
+            value = g("adv20")
+            text = (f"Bearish or avoid with ADV20 of {_fmt_vnd(value)}: too thin to exit a position in size."
+                    if value is not None else text)
         elif code == "HALTED":
             value = g("sessions_since_bar")
             text = f"No price bar in the last {int(value)} sessions." if value is not None else text
@@ -1321,8 +1443,19 @@ def method_dict() -> dict:
         "min_total_weight": C.SIGNAL_MIN_TOTAL_WEIGHT,
         "class_thresholds": dict(C.SIGNAL_CLASS_THRESHOLDS),
         "hysteresis": {"margin_points": C.SIGNAL_HYSTERESIS_MARGIN, "sessions": C.SIGNAL_HYSTERESIS_SESSIONS},
-        "liquidity": {"min_adv_vnd": C.SIGNAL_MIN_ADV_VND, "untradeable_adv_vnd": C.SIGNAL_UNTRADEABLE_ADV_VND,
-                      "zero_volume_days": C.SIGNAL_ILLIQ_ZERO_VOL_DAYS},
+        "liquidity": {"window": C.LIQ_WINDOW, "average": "simple",
+                      "min_adv_vnd": C.SIGNAL_MIN_ADV_VND, "untradeable_adv_vnd": C.SIGNAL_UNTRADEABLE_ADV_VND,
+                      "zero_volume_days": C.SIGNAL_ILLIQ_ZERO_VOL_DAYS,
+                      "bands": {"illiquid": {"adv_vnd": C.LIQ_ILLIQ_ADV_VND, "adv_vol": C.LIQ_ILLIQ_ADV_VOL,
+                                             "zero_volume_days": C.LIQ_ILLIQ_ZERO_DAYS},
+                                "tradeable": {"adv_vnd": C.LIQ_TRADE_ADV_VND, "adv_vol": C.LIQ_TRADE_ADV_VOL},
+                                "institutional": {"adv_vnd": C.LIQ_INST_ADV_VND, "adv_vol": C.LIQ_INST_ADV_VOL}},
+                      "opportunity_gate": {"adv_vnd": C.SIGNAL_OPP_ADV_VND, "adv_vol": C.SIGNAL_OPP_ADV_VOL,
+                                           "max_zero_volume_days": C.SIGNAL_OPP_MAX_ZERO_DAYS},
+                      "low_band_confidence": {"multiplier": C.SIGNAL_LOW_LIQ_CONF_MULT, "cap": C.SIGNAL_LOW_LIQ_CONF_CAP},
+                      "false_breakout_guard": {"adv_vnd": C.SIGNAL_FBREAK_ADV_VND, "damp": C.SIGNAL_FBREAK_DAMP,
+                                               "factors": ["volume_pressure", "obv_slope20"]},
+                      "exit_risk_adv_vnd": C.SIGNAL_EXIT_RISK_ADV_VND},
         "eligibility": {"min_bars_full": C.SIGNAL_MIN_BARS_FULL, "min_bars_technical": C.SIGNAL_MIN_BARS_TECHNICAL,
                         "halted_sessions": C.SIGNAL_HALTED_SESSIONS},
         "price_limits": dict(C.SIGNAL_PRICE_LIMITS),
@@ -1342,5 +1475,10 @@ def method_dict() -> dict:
                   "Market capitalisation uses today's share count with adjusted prices (same convention as the "
                   "Valuation tab), so historical P/E and P/B are indicative before 2020.",
                   "A bearish class means avoid or reduce: there is no retail short selling in Vietnam.",
+                  "Liquidity is measured with a 20-session simple average of traded value and of share volume, not a "
+                  "median, so the Screener, the Opportunity gate and the warnings all read the same number.",
+                  "The score is not moved by liquidity: bands gate the Opportunities list, damp the two volume factors "
+                  "when a volatility spike happens on a thin tape, and adjust confidence. A warning never silently "
+                  "changes the class.",
                   "Not investment advice and not a prediction."],
     }

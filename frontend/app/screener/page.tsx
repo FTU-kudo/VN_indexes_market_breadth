@@ -6,14 +6,25 @@ import { useMemo, useState } from "react";
 import { Loading, Page } from "@/components/Ui";
 import { fmt, num, Row, StockInfo, tone, useJSON } from "@/lib/data";
 
-type SortKey = "symbol" | "pe" | "pb" | "close" | "ret_1" | "vol_ratio_20" | "rsi_14" | "macd_hist" | "dist50" | "rs_20";
+type SortKey = "symbol" | "pe" | "pb" | "close" | "ret_1" | "vol_ratio_20" | "adv20_val" | "rsi_14" | "macd_hist" | "dist50" | "rs_20";
+
+// Liquidity gate for the "Liquid (>1B VND)" pill: the same thresholds the Signals Opportunities list uses
+// (backend/liquidity.py, config.LIQ_*), so a name that is filtered out here cannot appear as a top idea there.
+const LIQ_MIN_BN = 1.0;
+const LIQ_MIN_SHARES = 50_000;
 
 const INITIAL_FILTERS = {
   q: "", ex: "", index: "",
-  a20: false, a50: false, a200: false, macd: false,
-  rsiMin: "", rsiMax: "", volMin: "", rsMin: "", peMax: "", pbMax: "",
+  a20: false, a50: false, a200: false, macd: false, liq: true,
+  rsiMin: "", rsiMax: "", volMin: "", rsMin: "", peMax: "", pbMax: "", advMin: "",
   latestOnly: true,
 };
+
+// "<0.10" is the whole point of the column: a 20.00 volume ratio on a 60m VND tape must not look like a signal.
+const advLabel = (v: number | null) => (v === null ? "–" : v > 0 && v < 0.1 ? "<0.10" : v.toFixed(2));
+const advTone = (v: number | null) =>
+  v === null ? "text-slate-500" : v < LIQ_MIN_BN ? "font-semibold text-rose-600 dark:text-rose-400"
+    : v < 3 ? "text-amber-600 dark:text-amber-400" : "text-slate-200";
 
 const EX_BADGE: Record<string, string> = {
   HOSE: "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800/80 dark:bg-blue-950/60 dark:text-blue-300",
@@ -36,16 +47,20 @@ export default function Screener() {
     return (snap.data?.rows ?? []).map((r) => {
       const c = num(r, "close"), s50 = num(r, "sma_50");
       const v = vm.get(r.symbol);
-      return { r, info: m.get(r.symbol), dist50: c !== null && s50 ? (c / s50 - 1) * 100 : null, pe: v?.pe ?? null, pb: v?.pb ?? null };
+      return {
+        r, info: m.get(r.symbol), dist50: c !== null && s50 ? (c / s50 - 1) * 100 : null, pe: v?.pe ?? null, pb: v?.pb ?? null,
+        adv: num(r, "adv20_val_bn"), advVol: num(r, "adv20_vol"), zeroVol: num(r, "zero_vol_days_20"),
+      };
     });
   }, [snap.data, info.data, valn.data]);
   const maxDate = useMemo(() => merged.reduce((a, x) => (x.r.date > a ? x.r.date : a), ""), [merged]);
 
   const rows = useMemo(() => {
     const n = (s: string) => (s.trim() === "" ? null : Number(s));
-    const [rmin, rmax, vmin, rsmin, peMax, pbMax] = [n(f.rsiMin), n(f.rsiMax), n(f.volMin), n(f.rsMin), n(f.peMax), n(f.pbMax)];
-    const val = (x: (typeof merged)[number], k: SortKey) => (k === "symbol" ? x.r.symbol : k === "dist50" ? x.dist50 : k === "pe" ? x.pe : k === "pb" ? x.pb : num(x.r, k));
-    const out = merged.filter(({ r, info: i, dist50, pe, pb }) => {
+    const [rmin, rmax, vmin, rsmin, peMax, pbMax, advMin] = [n(f.rsiMin), n(f.rsiMax), n(f.volMin), n(f.rsMin), n(f.peMax), n(f.pbMax), n(f.advMin)];
+    const val = (x: (typeof merged)[number], k: SortKey) =>
+      (k === "symbol" ? x.r.symbol : k === "dist50" ? x.dist50 : k === "pe" ? x.pe : k === "pb" ? x.pb : k === "adv20_val" ? x.adv : num(x.r, k));
+    const out = merged.filter(({ r, info: i, dist50, pe, pb, adv, advVol, zeroVol }) => {
       const c = num(r, "close");
       if (f.latestOnly && r.date !== maxDate) return false;
       if (f.q && !r.symbol.includes(f.q.toUpperCase())) return false;
@@ -63,7 +78,10 @@ export default function Screener() {
       if (rsmin !== null && (rs === null || rs < rsmin)) return false;
       if (peMax !== null && (pe === null || pe > peMax)) return false;
       if (pbMax !== null && (pb === null || pb > pbMax)) return false;
-      void dist50;
+      // ADV20 gates. A missing ADV20 (fewer than 20 sessions) cannot pass a liquidity filter: no data is not liquid.
+      if (f.liq && (adv === null || adv < LIQ_MIN_BN || (advVol ?? 0) < LIQ_MIN_SHARES)) return false;
+      if (advMin !== null && (adv === null || adv < advMin)) return false;
+      void dist50; void zeroVol;
       return true;
     });
     return out.sort((a, b) => {
@@ -82,12 +100,14 @@ export default function Screener() {
     ...(f.a50 ? [{ label: "> SMA50", clear: () => set("a50", false) }] : []),
     ...(f.a200 ? [{ label: "> SMA200", clear: () => set("a200", false) }] : []),
     ...(f.macd ? [{ label: "MACD bullish", clear: () => set("macd", false) }] : []),
+    ...(f.liq ? [{ label: `Liquid (>${LIQ_MIN_BN} bn, >=${(LIQ_MIN_SHARES / 1000).toFixed(0)}k shares)`, clear: () => set("liq", false) }] : []),
     ...(f.rsiMin ? [{ label: `RSI14 ≥ ${f.rsiMin}`, clear: () => set("rsiMin", "") }] : []),
     ...(f.rsiMax ? [{ label: `RSI14 ≤ ${f.rsiMax}`, clear: () => set("rsiMax", "") }] : []),
     ...(f.volMin ? [{ label: `Vol ratio ≥ ${f.volMin}`, clear: () => set("volMin", "") }] : []),
     ...(f.rsMin ? [{ label: `RS20 ≥ ${f.rsMin}`, clear: () => set("rsMin", "") }] : []),
     ...(f.peMax ? [{ label: `P/E ≤ ${f.peMax}`, clear: () => set("peMax", "") }] : []),
     ...(f.pbMax ? [{ label: `P/B ≤ ${f.pbMax}`, clear: () => set("pbMax", "") }] : []),
+    ...(f.advMin ? [{ label: `ADV20 ≥ ${f.advMin} bn`, clear: () => set("advMin", "") }] : []),
     ...(!f.latestOnly ? [{ label: "All sessions", clear: () => set("latestOnly", true) }] : []),
   ];
 
@@ -106,7 +126,7 @@ export default function Screener() {
     );
   };
 
-  const togglePill = (k: "a20" | "a50" | "a200" | "macd", label: string) => {
+  const togglePill = (k: "a20" | "a50" | "a200" | "macd" | "liq", label: string) => {
     const on = f[k];
     return (
       <button
@@ -162,6 +182,7 @@ export default function Screener() {
           {togglePill("a50", "> SMA50")}
           {togglePill("a200", "> SMA200")}
           {togglePill("macd", "MACD bullish")}
+          {togglePill("liq", "Liquid (>1B VND)")}
 
           <button
             type="button"
@@ -179,7 +200,7 @@ export default function Screener() {
         </div>
 
         {/* Zone B */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2">
             <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">RSI14</div>
             <div className="flex items-center gap-1.5">
@@ -194,6 +215,7 @@ export default function Screener() {
             ["rsMin", "RS20 vs VNINDEX ≥", "e.g. 0"],
             ["peMax", "P/E ≤", "e.g. 15"],
             ["pbMax", "P/B ≤", "e.g. 2"],
+            ["advMin", "ADV20 VAL ≥ (bn)", "e.g. 2.0"],
           ] as const).map(([k, label, ph]) => (
             <div key={k} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2">
               <label htmlFor={`scr-${k}`} className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-400">{label}</label>
@@ -233,6 +255,7 @@ export default function Screener() {
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1 font-medium text-slate-400">Unit: Thousand VND</span>
+              <span className="rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1 font-medium text-slate-400">ADV20 = mean 20-session traded value, bn VND</span>
               <span className="rounded-md border border-slate-800 bg-slate-950 px-2.5 py-1 font-medium text-slate-400">Note: Blank P/E &amp; P/B = loss-making / negative BVPS</span>
             </div>
           </div>
@@ -249,6 +272,7 @@ export default function Screener() {
                   {head("pb", "P/B", true)}
                   {head("ret_1", "Chg %", true)}
                   {head("vol_ratio_20", "Vol ratio", true)}
+                  {head("adv20_val", "ADV20 (bn)", true)}
                   {head("rsi_14", "RSI14", true)}
                   {head("macd_hist", "MACD hist", true)}
                   {head("dist50", "vs SMA50 %", true)}
@@ -257,7 +281,7 @@ export default function Screener() {
                 </tr>
               </thead>
               <tbody>
-                {rows.slice(0, 300).map(({ r, info: i, dist50, pe, pb }) => {
+                {rows.slice(0, 300).map(({ r, info: i, dist50, pe, pb, adv, zeroVol }) => {
                   const rsi = num(r, "rsi_14");
                   const rsiCls = rsi === null ? "text-slate-500" : rsi >= 70 ? "font-semibold text-amber-600 dark:text-amber-400" : rsi <= 30 ? "font-semibold text-sky-600 dark:text-sky-400" : "text-slate-200";
                   const ex = i?.exchange ?? "";
@@ -272,6 +296,7 @@ export default function Screener() {
                       <td className="px-3 py-2 text-right font-medium text-slate-200">{fmt(pb)}</td>
                       <td className={`px-3 py-2 text-right font-medium ${tone(num(r, "ret_1"))}`}>{fmt(num(r, "ret_1"))}</td>
                       <td className="px-3 py-2 text-right text-slate-200">{fmt(num(r, "vol_ratio_20"))}</td>
+                      <td className={`px-3 py-2 text-right tabular-nums ${advTone(adv)}`} title={zeroVol ? `${zeroVol} zero-volume session(s) in the last 20` : undefined}>{advLabel(adv)}</td>
                       <td className={`px-3 py-2 text-right ${rsiCls}`}>{fmt(rsi, 1)}</td>
                       <td className={`px-3 py-2 text-right ${tone(num(r, "macd_hist"))}`}>{fmt(num(r, "macd_hist"), 3)}</td>
                       <td className={`px-3 py-2 text-right ${tone(dist50)}`}>{fmt(dist50)}</td>

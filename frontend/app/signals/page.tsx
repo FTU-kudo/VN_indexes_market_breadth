@@ -9,8 +9,9 @@ import SignalMethodology from "@/components/signals/SignalMethodology";
 import { Loading, Page } from "@/components/Ui";
 import { useJSON } from "@/lib/data";
 import {
-  CLASS_BADGE, CLASS_DOT, CLASS_LABEL, CLASS_MEANING, REGIME_LABEL, SETUP_LABEL, SEVERITY_BADGE, SignalChanges, SignalClass,
-  SignalRow, SignalSnapshot, SignalSummary, SignalValidation, ScoreHistory, classScoreTone, pct, scoreSeries, vnd,
+  CLASS_BADGE, CLASS_DOT, CLASS_LABEL, CLASS_MEANING, LIQUIDITY_BANDS, REGIME_LABEL, SETUP_LABEL, SEVERITY_BADGE, SignalChanges,
+  SignalClass, SignalRow, SignalSnapshot, SignalSummary, SignalValidation, ScoreHistory, classScoreTone, pct, scoreSeries, vnd,
+  warningLabel,
 } from "@/lib/signals";
 
 type Tab = "opportunities" | "risks";
@@ -24,7 +25,8 @@ const SORTS = [
 ] as const;
 type SortKey = (typeof SORTS)[number]["k"];
 
-const LIQUIDITY = ["liquid", "illiquid", "untradeable", "unknown"];
+// Bands, not the older three-value tier: the tier still decides the class cap, the band is what a reader filters on.
+const LIQUIDITY: readonly string[] = LIQUIDITY_BANDS;
 
 export default function SignalsPage() {
   const snap = useJSON<SignalSnapshot>("signals/snapshot.json");
@@ -87,7 +89,7 @@ export default function SignalsPage() {
       if (sector && r.sector !== sector) return false;
       if (setup && !(r.setups ?? []).includes(setup)) return false;
       if (warning && !(r.warnings ?? []).some((w) => w.code === warning)) return false;
-      if (liq && (r.data_quality?.liquidity ?? "unknown") !== liq) return false;
+      if (liq && (r.liquidity_band ?? "unknown") !== liq) return false;
       return true;
     });
     const dir = sort.dir;
@@ -224,7 +226,8 @@ export default function SignalsPage() {
             ))}
           </div>
           <p className="text-[10px] text-slate-500">
-            Top 25 by score among tradeable stocks, with the 120-session score sparkline. Click a row for the full breakdown.
+            Top 25 by score among names that pass the liquidity gate (ADV20 ≥ 1.0 bn VND, ≥ 50k shares, &lt; 2 dead
+            sessions in 20); risks also list bearish names too thin to exit. Click a row for the full breakdown.
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -252,14 +255,14 @@ export default function SignalsPage() {
                     <td className={`text-right tabular-nums ${(p.chg_pct ?? 0) > 0 ? "text-emerald-600 dark:text-emerald-400" : (p.chg_pct ?? 0) < 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400"}`}>
                       {p.chg_pct === null ? "–" : `${p.chg_pct > 0 ? "+" : ""}${p.chg_pct.toFixed(2)}%`}
                     </td>
-                    <td className="text-right tabular-nums text-slate-400">{vnd(p.adv20_vnd)}</td>
+                    <td className="text-right tabular-nums text-slate-400" title={`${p.liquidity_band ?? "–"} · ${p.zero_vol_days_20 ?? "–"} zero-volume session(s) in 20`}>{vnd(p.adv20_vnd)}</td>
                     <td className="text-[10px] text-cyan-700 dark:text-cyan-400">
                       {(p.setups ?? []).map((s) => SETUP_LABEL[s] ?? s).join(", ") || <span className="text-slate-600">–</span>}
                     </td>
                     <td><Sparkline values={series} up={(p.score ?? 50) >= 50} className="h-6 w-28" /></td>
                     <td className="max-w-[16rem]">
                       {(p.warnings ?? []).filter((w) => w.severity !== "info").slice(0, 2).map((w) => (
-                        <span key={w.code} className={`mr-1 rounded border px-1 py-0.5 text-[9px] font-semibold ${SEVERITY_BADGE[w.severity]}`}>{w.code}</span>
+                        <span key={w.code} title={w.text} className={`mr-1 rounded border px-1 py-0.5 text-[9px] font-semibold ${SEVERITY_BADGE[w.severity]}`}>{warningLabel(w.code)}</span>
                       ))}
                       {(p.warnings ?? []).every((w) => w.severity === "info") ? <span className="text-[10px] text-slate-600">none</span> : null}
                     </td>
@@ -337,7 +340,7 @@ export default function SignalsPage() {
                   <td className="text-[10px]">
                     {(r.setups ?? []).map((s) => <span key={s} className="mr-1 text-cyan-700 dark:text-cyan-400">{SETUP_LABEL[s] ?? s}</span>)}
                     {(r.warnings ?? []).filter((w) => w.severity !== "info").slice(0, 2).map((w) => (
-                      <span key={w.code} className={`mr-1 rounded border px-1 py-0.5 text-[9px] font-semibold ${SEVERITY_BADGE[w.severity]}`}>{w.code}</span>
+                      <span key={w.code} title={w.text} className={`mr-1 rounded border px-1 py-0.5 text-[9px] font-semibold ${SEVERITY_BADGE[w.severity]}`}>{warningLabel(w.code)}</span>
                     ))}
                   </td>
                 </tr>

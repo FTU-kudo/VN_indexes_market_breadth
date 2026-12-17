@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from backend import config as C
+from backend import liquidity as L
 from backend import signals as S
 from backend.store import dumps, save_prices, write_if_changed
 
@@ -591,6 +592,107 @@ def test_liquidity_tiers():
     assert tier["A"] == "liquid" and tier["B"] == "illiquid" and tier["C"] == "untradeable" and tier["D"] == "unknown"
 
 
+def test_adv_is_a_simple_average_in_vnd_after_twenty_sessions():
+    idx = DATES[:40]
+    c = pd.Series([10.0] * 20 + [20.0] * 20, index=idx)      # thousand VND
+    v = pd.Series([1_000_000.0] * 40, index=idx)
+    adv = S.adv_panel(c.to_frame("A"), v.to_frame("A"))
+    assert adv["A"].iloc[:19].isna().all()                   # never a partial average
+    assert adv["A"].iloc[19] == pytest.approx(10.0 * 1000 * 1_000_000)
+    assert adv["A"].iloc[-1] == pytest.approx(20.0 * 1000 * 1_000_000)   # SMA, not a median of the whole window
+    assert S.adv_volume_panel(v.to_frame("A"))["A"].iloc[-1] == pytest.approx(1_000_000.0)
+
+
+def test_zero_volume_days_counts_dead_sessions_only_inside_the_window():
+    idx = DATES[:40]
+    v = pd.Series(1_000_000.0, index=idx).to_frame("A")
+    v.iloc[-20:-17, 0] = 0.0                                  # three dead sessions inside the last 20
+    v.iloc[0:5, 0] = 0.0                                      # old dead sessions must not count
+    z = S.zero_volume_panel(v)
+    assert z["A"].iloc[-1] == 3
+    assert z["A"].iloc[:19].isna().all()
+
+
+def test_liquidity_bands_follow_the_vietnamese_benchmarks():
+    band = L.classify(pd.Series({"INST": 25e9, "TRADE": 5e9, "LOW": 2e9, "THIN": 8e8, "NA": np.nan}),
+                      pd.Series({"INST": 400_000, "TRADE": 2_000_000, "LOW": 60_000, "THIN": 1e6, "NA": 1e5}),
+                      pd.Series({"INST": 0, "TRADE": 0, "LOW": 0, "THIN": 0, "NA": 0}))
+    assert band["INST"] == "institutional"
+    assert band["TRADE"] == "tradeable"
+    assert band["LOW"] == "low"
+    assert band["THIN"] == "illiquid"
+    assert band["NA"] == "unknown"
+
+
+def test_the_hard_filter_wins_over_the_value_band():
+    # 2 bn VND of value but only 30k shares a day: "low" by value, illiquid by share count -> illiquid.
+    band = L.classify(pd.Series({"A": 2e9}), pd.Series({"A": 30_000}), pd.Series({"A": 0}))
+    assert band["A"] == "illiquid"
+    # three dead sessions in 20 force illiquid even for a 25 bn name
+    band = L.classify(pd.Series({"A": 25e9}), pd.Series({"A": 500_000}), pd.Series({"A": 3}))
+    assert band["A"] == "illiquid"
+    band = L.classify(pd.Series({"A": 25e9}), pd.Series({"A": 500_000}), pd.Series({"A": 2}))
+    assert band["A"] == "institutional"
+
+
+def test_opportunity_gate_needs_value_volume_and_clean_sessions():
+    assert S.opportunity_gate(5e9, 500_000, 0)
+    assert not S.opportunity_gate(0.8e9, 500_000, 0)          # value too small
+    assert not S.opportunity_gate(5e9, 40_000, 0)             # too few shares
+    assert not S.opportunity_gate(5e9, 500_000, 2)            # two dead sessions is one too many
+    assert not S.opportunity_gate(None, 500_000, 0)
+    assert not S.opportunity_gate(float("nan"), 500_000, 0)
+
+
+def test_confidence_penalty_hits_the_low_band_only():
+    conf = pd.Series({"A": 95.0, "B": 70.0, "C": 95.0, "D": 95.0})
+    band = pd.Series({"A": "low", "B": "low", "C": "tradeable", "D": "illiquid"})
+    out = S.apply_liquidity_confidence_penalty(conf, band)
+    assert out["A"] == pytest.approx(C.SIGNAL_LOW_LIQ_CONF_CAP)   # 95 x 0.9 = 85.5, capped at 80
+    assert out["B"] == pytest.approx(63.0)
+    assert out["C"] == pytest.approx(95.0)
+    assert out["D"] == pytest.approx(95.0)
+
+
+def test_false_breakout_guard_damps_volume_factors_halfway_to_neutral():
+    idx = DATES[:3]
+    hv = pd.DataFrame({"A": [2.0, 1.0, 1.0], "B": [2.0, 2.0, 1.0]}, index=idx)
+    adv = pd.DataFrame({"A": 1e9, "B": 9e9}, index=idx, dtype="float64")
+    mask = S.false_breakout_mask(hv, adv)
+    assert bool(mask.at[idx[0], "A"]) and not bool(mask.at[idx[0], "B"])   # spike + thin tape only
+    pct = {"volume_pressure": pd.DataFrame({"A": 90.0, "B": 90.0}, index=idx),
+           "obv_slope20": pd.DataFrame({"A": 20.0, "B": 20.0}, index=idx)}
+    out = S.damp_percentiles(pct, mask, ("volume_pressure", "obv_slope20"))
+    assert out["volume_pressure"].at[idx[0], "A"] == pytest.approx(70.0)   # 50 + 0.5 x (90 - 50)
+    assert out["obv_slope20"].at[idx[0], "A"] == pytest.approx(35.0)       # 50 + 0.5 x (20 - 50)
+    assert out["volume_pressure"].at[idx[0], "B"] == pytest.approx(90.0)   # deep tape untouched
+
+
+def test_low_liquidity_warning_and_exit_risk():
+    P = flat_panels()
+    n = len(P["c"])
+    adv = pd.DataFrame(2e9, index=P["c"].index, columns=["A", "B", "C"])
+    adv["C"] = 3e9                                            # exactly at the tradeable floor: no warning
+    adv_vol = pd.DataFrame(2_000_000.0, index=P["c"].index, columns=["A", "B", "C"])
+    flags = S.warning_flags(P["c"], P["o"], P["h"], P["l"], P["v"], {s: "HOSE" for s in "ABC"},
+                            {s: "other" for s in "ABC"}, adv, pd.DataFrame(0.0, index=P["c"].index, columns=list("ABC")),
+                            pd.DataFrame(False, index=P["c"].index, columns=list("ABC")), adv_vol=adv_vol)
+    assert bool(flags["LOW_LIQUIDITY"]["A"].iloc[-1]) and not bool(flags["LOW_LIQUIDITY"]["C"].iloc[-1])
+    assert bool(flags["ILLIQUID"]["A"].iloc[-1]) is False     # 2 bn is not illiquid, only "low"
+    # thin share count alone raises the flag
+    adv_vol["B"] = 40_000
+    flags = S.warning_flags(P["c"], P["o"], P["h"], P["l"], P["v"], {s: "HOSE" for s in "ABC"},
+                            {s: "other" for s in "ABC"}, adv, pd.DataFrame(0.0, index=P["c"].index, columns=list("ABC")),
+                            pd.DataFrame(False, index=P["c"].index, columns=list("ABC")), adv_vol=adv_vol)
+    assert bool(flags["LOW_LIQUIDITY"]["B"].iloc[-1])
+    # EXIT_RISK needs a bearish/avoid class and a genuinely tiny tape
+    assert S.exit_risk_applies(3e8, S.class_index(30.0)) and S.exit_risk_applies(3e8, S.class_index(10.0))
+    assert not S.exit_risk_applies(3e8, S.class_index(70.0))
+    assert not S.exit_risk_applies(3e9, S.class_index(10.0))
+    assert not S.exit_risk_applies(None, 0)
+    assert n > 0
+
+
 def test_eligibility_requires_history_and_a_recent_bar():
     P = flat_panels(n=320)
     P["c"]["A"] = np.nan
@@ -711,7 +813,9 @@ def test_end_to_end_snapshot_schema_idempotence_and_no_lookahead(tmp_path, monke
     assert len(snap["rows"]) == 4
     for r in snap["rows"]:
         assert set(r) >= {"symbol", "exchange", "sector", "entity_type", "score", "signal", "confidence",
-                          "sub", "setups", "warnings", "rank", "drivers", "data_quality", "signal_cap"}
+                          "sub", "setups", "warnings", "rank", "drivers", "data_quality", "signal_cap",
+                          "adv20_vnd", "adv20_vol", "zero_vol_days_20", "liquidity_band"}
+        assert r["liquidity_band"] in ("institutional", "tradeable", "low", "illiquid", "unknown")
         assert r["signal"] in S.CLASSES or r["signal"] is None
         assert r["score"] is None or 0 <= r["score"] <= 100
     json.dumps(snap)                                   # no NaN/inf can reach the file

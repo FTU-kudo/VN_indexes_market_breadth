@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from . import config as C
+from . import liquidity as L
 
 MA_PERIODS = [5, 10, 20, 50, 100, 200]
 RSI_PERIODS = [6, 9, 14, 21]
@@ -182,6 +183,11 @@ def compute_indicators(df: pd.DataFrame, bench_close: pd.Series | None = None) -
     for n in (10, 20, 50):
         X[f"vol_sma_{n}"] = sma(v, n)
     X["vol_ratio_20"] = v / X["vol_sma_20"]
+    # Liquidity: the same three numbers the signal engine gates on (backend/liquidity.py). Written into the
+    # snapshot so the Screener can filter and sort on them without recomputing a 20-session average per row.
+    X["adv20_vol"] = L.adv_volume(v)
+    X["adv20_val_bn"] = L.adv_value_bn(c, v, unit=C.PRICE_UNIT_VND)
+    X["zero_vol_days_20"] = L.zero_volume_days(v)
     X["mfi_14"] = mfi(h, l, c, v)
     rng = (h - l).replace(0, np.nan)
     X["ad_line"] = ((((c - l) - (h - c)) / rng).fillna(0) * v).cumsum()

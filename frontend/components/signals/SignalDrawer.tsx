@@ -65,7 +65,11 @@ export default function SignalDrawer({ row, method, onClose }: { row: SignalRow 
           <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
             <div className="text-[10px] uppercase tracking-wider text-slate-500">ADV20</div>
             <div className="font-bold tabular-nums text-slate-200">{vnd(row.adv20_vnd)}</div>
-            <div className="text-[10px] text-slate-500">{dq?.liquidity ?? "–"}</div>
+            <div className="text-[10px] text-slate-500">
+              {row.adv20_vol === null || row.adv20_vol === undefined ? "–" : `${Math.round(row.adv20_vol).toLocaleString("en-US")} sh`} ·{" "}
+              {row.liquidity_band ?? dq?.liquidity ?? "–"}
+            </div>
+            <div className="text-[10px] text-slate-600">{row.zero_vol_days_20 ?? "–"} dead session(s) in 20</div>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
             <div className="text-[10px] uppercase tracking-wider text-slate-500">In class</div>
@@ -77,7 +81,7 @@ export default function SignalDrawer({ row, method, onClose }: { row: SignalRow 
         {row.signal_cap ? (
           <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
             Class capped at Neutral ({row.signal_cap}): {row.signal_cap === "untradeable"
-              ? "median traded value is below the untradeable threshold, so the score is shown but not actionable."
+              ? "20-session traded value is below the untradeable threshold, so the score is shown but not actionable."
               : "a critical warning applies (see below)."}
           </p>
         ) : null}
