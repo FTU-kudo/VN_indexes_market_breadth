@@ -9,6 +9,10 @@ never drift from the method that produced it.
 inside the Vietnamese equity universe on one date. They say nothing about the market going up. A "bearish" class means
 *avoid or reduce* — there is no retail short selling in Vietnam, so the wording is deliberately not "sell".
 
+Method `1.1.0` adds explicit liquidity: ADV20 in value *and* shares, four bands, an Opportunities gate, a low-band
+confidence penalty, a false-breakout damping of the volume factors and two new warnings (`LOW_LIQUIDITY`, `EXIT_RISK`).
+`docs/LIQUIDITY.md` is the reference for all of it.
+
 Status of the method on 2020→today data is stated on the page itself (`validated` or
 **`Experimental – not validated`**), taken from `data/signals/validation.json`. If the file is missing or the metrics do
 not clear the bar in §9.4 the page says experimental. It does not fall back to "trust me".
@@ -25,8 +29,9 @@ before any factor is computed:
 | **Tradable history** | ≥ 60 sessions of bars in the window, otherwise no signal at all (`insufficient_history`) | `SIGNAL_MIN_BARS_TECHNICAL` |
 | **Full score** | ≥ 120 sessions, otherwise technical families only — the value/quality family is marked unavailable, never filled with a default | `SIGNAL_MIN_BARS_FULL` |
 | **HALTED** | no bar in the last 5 sessions → critical warning, class capped at Neutral, shown as `HALTED` | `SIGNAL_HALTED_SESSIONS` |
-| **ILLIQUID** | 20-session *median* traded value < 1.0 bn VND → warning; class still shown | `SIGNAL_MIN_ADV_VND` |
-| **Untradeable** | ADV20 < 0.1 bn VND (owner decision Q1) → class capped at Neutral, warning, excluded from the top-25 lists | `SIGNAL_UNTRADEABLE_ADV_VND` |
+| **ILLIQUID** | ADV20 value < 1.0 bn VND (or ≥ 4 dead sessions in 20) → warning; class still shown | `SIGNAL_MIN_ADV_VND` |
+| **Untradeable** | ADV20 < 0.1 bn VND (owner decision Q1) → class capped at Neutral, warning | `SIGNAL_UNTRADEABLE_ADV_VND` |
+| **Opportunity gate** | top-25 Opportunities require ADV20 ≥ 1.0 bn VND **and** ≥ 50k shares **and** < 2 zero-volume sessions in 20 (method 1.1.0) | `SIGNAL_OPP_*` |
 | **Excluded rows** | the stock keeps a row with `excluded_reason` and a null score; it is not silently dropped | — |
 
 Trading-status (`SymbolAdminStatusCode`) is **not collected** — a collection change needs owner approval (Phase 0,
@@ -178,6 +183,14 @@ The same weighted mean with the *same* weights is used for every date in the bac
 - **Regime downgrade** (`downgrade_for_regime`): in a `risk-off` regime every bullish class moves down one level.
 - A class is never described as "buy" or "sell".
 
+## 4b. Liquidity (method 1.1.0)
+
+ADV20 is a **simple** 20-session average of traded value (close × 1,000 × volume) and of share volume, plus a count of
+volume-less sessions; it replaced the 20-session median in method 1.1.0 so that the Screener column, the Opportunity
+gate and the warnings all read one number. Bands (`institutional` / `tradeable` / `low` / `illiquid`) and every rule
+that consumes them — gate, confidence penalty, false-breakout damping of the volume factors — are specified in
+`docs/LIQUIDITY.md` and written into `method.liquidity` on each run.
+
 ## 5. Confidence (0–100)
 
 Confidence answers "how much of this row is actually measurable", not "how likely is it to go up":
@@ -185,6 +198,9 @@ Confidence answers "how much of this row is actually measurable", not "how likel
 `100 × (0.40 × available family weight + 0.20 × liquidity + 0.25 × family agreement + 0.15 × regime alignment)`
 
 - **liquidity**: liquid 1.0 / illiquid 0.6 / untradeable 0.3 / unknown 0.3.
+- **low-band penalty (method 1.1.0)**: a name in the `low` band (ADV20 1.0–3.0 bn VND or 50k–100k shares) has its
+  confidence multiplied by 0.9 and capped at 80. The penalty hits confidence, never the score — liquidity gates and
+  annotates, it does not quietly rewrite the ranking. See `docs/LIQUIDITY.md` §3.4.
 - **agreement**: share of the available family weight whose family score sits on the same side of 50 as the composite.
 - **regime alignment**: 1.0 when the class agrees with the regime (bullish in risk-on, below-50 in risk-off), else 0.8.
 
@@ -203,7 +219,7 @@ and show `OVERSOLD_BOUNCE` (that one is explicitly counter-trend).
 | `NEW_52W_HIGH` | New 52-week high | close above the highest close of the **previous** 252 sessions (a flat line is not a new high) |
 | `RS_LEADER` | Relative-strength leader | 50-session relative-strength percentile ≥ 90 and close > SMA200 |
 
-## 7. Risk warnings (20 codes)
+## 7. Risk warnings (22 codes)
 
 | Group | Codes |
 |---|---|
@@ -211,12 +227,16 @@ and show `OVERSOLD_BOUNCE` (that one is explicitly counter-trend).
 | Volatility | `VOL_SPIKE` |
 | Price action | `GAP_DOWN`, `FLOOR_HITS`, `LOSING_STREAK` |
 | Money flow | `DISTRIBUTION` |
-| Liquidity | `ILLIQUID`, `ZERO_VOLUME_DAYS` |
+| Liquidity | `ILLIQUID`, `ZERO_VOLUME_DAYS`, `LOW_LIQUIDITY` (below 3.0 bn or 100k shares), `EXIT_RISK` (bearish/avoid below 0.5 bn) |
 | Status | `HALTED`, `TRADING_STATUS` (declared, not evaluated) |
 | Earnings | `LOSS_MAKING`, `PROFIT_DECLINE`, `MARGIN_COMPRESSION` |
 | Balance sheet | `NEGATIVE_EQUITY`, `HIGH_LEVERAGE` |
 | Valuation | `EXTREME_VALUATION` |
 | Data | `STALE_FILING`, `DATA_GAP` |
+
+`LOW_LIQUIDITY` and `EXIT_RISK` are shown in the UI as `LOW LIQUIDITY` and `ILLIQUID / EXIT RISK`; `EXIT_RISK` also
+puts a name into the Risks list even when it fails the Opportunities gate, because a position that cannot be exited
+is a risk rather than an absence.
 
 Severity: `critical` (caps the class), `warning`, `info`. Each rendered warning carries a number where one exists
 ("Median 20-session traded value is 0 VND", "18 zero-volume sessions in the last 20", "Filing is 214 days old") so the
@@ -323,7 +343,7 @@ mean-reversion conditions, not selling signals, and the UI does not pretend othe
 
 | File | Content | Size guard |
 |---|---|---|
-| `data/signals/snapshot.json` | one row per symbol, all subscores, drivers, warnings, setups, data quality, plus `method` | ~2.3 MB |
+| `data/signals/snapshot.json` | one row per symbol: subscores, drivers, warnings, setups, data quality, ADV20 value **and share volume**, dead sessions, liquidity band, plus `method` | ~2.4 MB |
 | `data/signals/summary.json` | counts, coverage, warning totals, sector heat, top opportunities/risks, regime history | small |
 | `data/signals/changes.json` | new bullish, upgrades, downgrades, new critical warnings vs the previous session | small |
 | `data/signals/score_history.json` | 120 sessions of integer scores (−1 = not available) for the sparklines | small |
@@ -343,7 +363,8 @@ run (the site keeps working on yesterday's snapshot).
 ## 13. Open questions for the owner
 
 1. Confirm the ILLIQUID threshold (currently 1.0 bn VND ADV20, from the Phase 0 answer) and whether untradeable stocks
-   should be hidden entirely rather than capped at Neutral.
+   should be hidden entirely rather than capped at Neutral. The band edges (1 / 3 / 20 bn, 50k / 100k / 300k shares)
+   come from the brief; they are static constants and could be made percentile-of-market instead.
 2. Should `Signal Analysis` be limited to the HOSE/HNX universe? 805 UPCOM names are mostly untradeable and consume
    most of the "Neutral" bucket.
 3. Sector history and sector index mapping: is the current ICB-style classification acceptable for 2010–2015, where it

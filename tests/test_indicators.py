@@ -96,3 +96,23 @@ def test_point_change_matches_close_minus_previous_close():
     ind = I.compute_indicators(df)
     assert np.isnan(ind["chg_1"].iloc[0])                                   # first bar has no previous close
     assert round(ind["chg_1"].iloc[1], 2) == -13.39 and round(ind["ret_1"].iloc[1], 2) == -0.79   # the FireAnt example
+
+
+def test_liquidity_columns_are_in_the_snapshot_row():
+    """The Screener reads ADV20 straight off the snapshot, so the three columns must be there and in the right unit."""
+    from backend import config as C
+
+    df = make_ohlcv(n=120)
+    X = I.compute_indicators(df)
+    assert {"adv20_vol", "adv20_val_bn", "zero_vol_days_20"} <= set(X.columns)
+    last = X.iloc[-1]
+    expected_bn = (df["c"].tail(20) * C.PRICE_UNIT_VND * df["v"].tail(20)).mean() / 1e9
+    assert abs(last["adv20_val_bn"] - expected_bn) < 1e-9
+    assert abs(last["adv20_vol"] - df["v"].tail(20).mean()) < 1e-9
+    assert last["zero_vol_days_20"] == 0
+    assert X["adv20_val_bn"].iloc[:19].isna().all()          # no partial average
+    # a dead session inside the window is counted, and forces the value average down
+    df2 = df.copy()
+    df2.iloc[-5, df2.columns.get_loc("v")] = 0.0
+    X2 = I.compute_indicators(df2)
+    assert X2["zero_vol_days_20"].iloc[-1] == 1

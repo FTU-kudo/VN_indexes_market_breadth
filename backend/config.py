@@ -94,7 +94,7 @@ ERA_SPLIT = date(2020, 1, 1)
 # All thresholds are theory/literature defaults frozen BEFORE looking at any evaluation result.
 # Change one here, re-run `python -m backend.calculate_signals`, and the method block in the output
 # records the new value (docs/SIGNALS.md explains each one).
-SIGNAL_METHOD_VERSION = "1.0.0"
+SIGNAL_METHOD_VERSION = "1.1.0"   # 1.1.0 = liquidity bands, opportunity gate, volume-factor damping
 SIGNAL_SCORE_SESSIONS = 260          # sessions of scores computed each run (hysteresis + score history)
 SIGNAL_SCORE_HISTORY_DAYS = 120      # written to data/signals/score_history.json
 SIGNAL_HISTORY_BARS = 1560           # price window used by the daily run (~5 years: own-history percentiles + 12m momentum)
@@ -104,6 +104,28 @@ SIGNAL_HALTED_SESSIONS = 5           # no bar in the last N sessions -> HALTED
 SIGNAL_MIN_ADV_VND = 1_000_000_000   # 20-session median traded value below this -> ILLIQUID warning
 SIGNAL_UNTRADEABLE_ADV_VND = 100_000_000  # below this the class is capped at Neutral (owner decision Q1)
 SIGNAL_ILLIQ_ZERO_VOL_DAYS = 4       # zero-volume sessions in 20 -> ILLIQUID
+
+# ---- liquidity metrics and bands (docs/LIQUIDITY.md; shared by the Screener and the signal engine)
+# ADV20 = 20-session *simple* average (value in VND, volume in shares). A symbol with fewer than 20 sessions in the
+# window has no ADV20 at all (NaN), never a partial average.
+LIQ_WINDOW = 20
+LIQ_ILLIQ_ADV_VND = 1_000_000_000     # < 1.0 bn traded value  -> illiquid
+LIQ_ILLIQ_ADV_VOL = 50_000            # < 50k shares            -> illiquid
+LIQ_ILLIQ_ZERO_DAYS = 3               # >= 3 zero-volume sessions in 20 -> illiquid
+LIQ_TRADE_ADV_VND = 3_000_000_000     # tradeable needs >= 3.0 bn ...
+LIQ_TRADE_ADV_VOL = 100_000           # ... and >= 100k shares
+LIQ_INST_ADV_VND = 20_000_000_000     # institutional: >= 20.0 bn ...
+LIQ_INST_ADV_VOL = 300_000            # ... and >= 300k shares
+SIGNAL_OPP_ADV_VND = 1_000_000_000    # Opportunity gate: >= 1.0 bn ...
+SIGNAL_OPP_ADV_VOL = 50_000           # ... >= 50k shares ...
+SIGNAL_OPP_MAX_ZERO_DAYS = 2          # ... and fewer than 2 zero-volume sessions in 20
+SIGNAL_LOW_LIQ_ADV_VND = 3_000_000_000   # 1.0-3.0 bn = "low": LOW_LIQUIDITY warning + confidence penalty
+SIGNAL_LOW_LIQ_ADV_VOL = 100_000
+SIGNAL_LOW_LIQ_CONF_MULT = 0.9        # confidence x 0.9 ...
+SIGNAL_LOW_LIQ_CONF_CAP = 80.0        # ... and never above 80 in the low band
+SIGNAL_FBREAK_ADV_VND = 3_000_000_000   # false-breakout guard: below this, a VOL_SPIKE halves the volume factors
+SIGNAL_FBREAK_DAMP = 0.5
+SIGNAL_EXIT_RISK_ADV_VND = 500_000_000  # bearish/avoid below this -> ILLIQUID / EXIT RISK in the Risks list
 SIGNAL_FAMILY_WEIGHTS = {"trend": 0.25, "momentum": 0.25, "rel_strength": 0.15, "flow": 0.10,
                          "value_quality": 0.15, "risk": 0.10}
 SIGNAL_FAMILY_MIN_AVAILABLE = 0.60   # a family needs this share of its weight, else n/a

@@ -245,6 +245,15 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
             panels.pop(f.name, None)
         pct[f.name] = pct[f.name].astype("float32")
     log.info("ranks done (rss %d MB)", rss_mb())
+
+    # ---- false-breakout guard (method 1.1.0): a volatility spike on a tape below 3 bn VND is not accumulation, so
+    # the two volume-derived flow factors are pulled halfway to neutral for those dates/names before weighting.
+    adv, adv_vol, zero_days = panels["adv20"], panels["adv20_vol"], panels["zero_volume_days"]
+    guard = S.false_breakout_mask(panels.get("hv_ratio"), adv)
+    if guard.any().any():
+        pct = S.damp_percentiles(pct, guard, ("volume_pressure", "obv_slope20"))
+        log.info("false-breakout guard damped volume factors on %d symbol-days", int(guard.to_numpy().sum()))
+
     fam_score, fam_avail = S.score_families(pct, entity)
     score, total_share = S.composite_score(fam_score, fam_avail)
 
@@ -256,12 +265,12 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
     regime = str(regime_hist.iloc[-1]) if len(regime_hist) else "neutral"
 
     # ---- liquidity, eligibility and warnings
-    adv = panels["adv20"]
-    zero_days = panels["zero_volume_days"]
     halted = S.halted_panel(c)
     tier_now = S.liquidity_tier(adv.loc[as_of])
+    band_now = S.liquidity_band(adv.loc[as_of], adv_vol.loc[as_of], zero_days.loc[as_of])
     flags = S.warning_flags(c, P["o"], P["h"], P["l"], P["v"], exchange, entity, adv, zero_days, halted,
-                            fund=fund, pe=panels.get("_pe"), pb=panels.get("_pb"), sector_of=sector_of)
+                            adv_vol=adv_vol, fund=fund, pe=panels.get("_pe"), pb=panels.get("_pb"),
+                            sector_of=sector_of)
 
     # ---- classes: hysteresis -> regime downgrade -> caps (critical warning, untradeable)
     classes = S.apply_hysteresis(score)
@@ -283,6 +292,7 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
     rs50_pct = pct.get("rs_50").loc[as_of] if "rs_50" in pct else None
     setups = S.setup_flags(ctx, rs50_pct)
     conf = S.confidence_score(score, total_share, fam_score, tier_now.to_dict(), entity, regime_hist)
+    conf.loc[as_of] = S.apply_liquidity_confidence_penalty(conf.loc[as_of], band_now)
     prev_close = c.shift(1).loc[as_of]
     bars = S.bar_count_panel(c).loc[as_of]
     first_bar = {s: meta[s]["first_bar"] for s in meta}
@@ -313,6 +323,16 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
         if reason:
             excluded[reason] += 1
         ws = S.warning_details(sym, flags, as_of, detail, entity.get(sym, "other"))
+        adv_vnd = adv.at[as_of, sym] if as_of in adv.index else None
+        adv_shares = adv_vol.at[as_of, sym] if as_of in adv_vol.index else None
+        dead = zero_days.at[as_of, sym] if as_of in zero_days.index else None
+        if S.exit_risk_applies(adv_vnd, cls_i) and not any(w["code"] == "EXIT_RISK" for w in ws):
+            spec = S.WARNING_BY_CODE["EXIT_RISK"]
+            ws = ws + [{"code": "EXIT_RISK", "severity": spec["severity"],
+                        "text": f"Bearish or avoid with ADV20 of {S._fmt_vnd(adv_vnd)}: too thin to exit a position in size.",
+                        "value": None if adv_vnd is None else round(float(adv_vnd), 0)}]
+
+            ws.sort(key=lambda w: ({"critical": 0, "warning": 1, "info": 2}[w["severity"]], w["code"]))
         close = last["close"].get(sym) if "close" in last else None
         pc = prev_close.get(sym) if prev_close is not None else None
         chg = (float(close) / float(pc) - 1) * 100 if close and pc and np.isfinite(pc) and pc > 0 else None
@@ -329,7 +349,10 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
             "entity_type": entity.get(sym, "other"),
             "close": rnd(close, 2),
             "chg_pct": rnd(chg, 2),
-            "adv20_vnd": rnd(adv.at[as_of, sym] if as_of in adv.index else None, 0),
+            "adv20_vnd": rnd(adv_vnd, 0),
+            "adv20_vol": rnd(adv_shares, 0),
+            "zero_vol_days_20": None if dead is None or not np.isfinite(dead) else int(dead),
+            "liquidity_band": band_now.get(sym, "unknown"),
             "score": sc,
             "signal": S.CLASSES[cls_i] if cls_i >= 0 else None,
             "confidence": rnd(conf.at[as_of, sym], 0) if sc is not None else None,
@@ -407,18 +430,27 @@ def summary_payload(res: dict) -> dict:
             "pct_critical": rnd(100 * sum(1 for r in rs if any(w["severity"] == "critical" for w in r["warnings"])) / len(rs), 1),
         })
     heat.sort(key=lambda x: (-(x["median_score"] or -1), x["sector"]))
-    liquid = [r for r in rows if r["data_quality"]["liquidity"] == "liquid"]
+    bands = Counter(r.get("liquidity_band", "unknown") for r in rows)
+
+    def tradeable(r: dict) -> bool:
+        """The Opportunities gate (method 1.1.0): value, share count and dead sessions, all three."""
+        return S.opportunity_gate(r.get("adv20_vnd"), r.get("adv20_vol"), r.get("zero_vol_days_20"))
 
     def brief(r: dict) -> dict:
         return {"symbol": r["symbol"], "exchange": r["exchange"], "sector": r["sector"], "entity_type": r["entity_type"],
                 "score": r["score"], "signal": r["signal"], "confidence": r["confidence"],
-                "setups": r["setups"], "adv20_vnd": r["adv20_vnd"], "close": r["close"], "chg_pct": r["chg_pct"],
+                "setups": r["setups"], "adv20_vnd": r["adv20_vnd"], "adv20_vol": r.get("adv20_vol"),
+                "zero_vol_days_20": r.get("zero_vol_days_20"), "liquidity_band": r.get("liquidity_band"),
+                "close": r["close"], "chg_pct": r["chg_pct"],
                 "warnings": [{"code": w["code"], "severity": w["severity"], "text": w["text"]} for w in r["warnings"]],
                 "drivers": [d["factor"] for d in r["drivers"][:3]]}
 
-    opp = sorted([r for r in liquid if r["signal"] in ("bullish", "strong_bullish")], key=lambda r: (-(r["score"] or 0), r["symbol"]))[:25]
+    opp = sorted([r for r in rows if r["signal"] in ("bullish", "strong_bullish") and tradeable(r)],
+                 key=lambda r: (-(r["score"] or 0), r["symbol"]))[:25]
+    # Risks keep the tradeable names *and* add the ones the Opportunities gate would hide: a bearish micro-cap with
+    # no exit liquidity is a risk precisely because nobody is watching it. Those carry the EXIT_RISK warning.
     risk = sorted([r for r in rows if any(w["severity"] in ("critical", "warning") for w in r["warnings"]) and
-                   r["data_quality"]["liquidity"] == "liquid"],
+                   (tradeable(r) or any(w["code"] == "EXIT_RISK" for w in r["warnings"]))],
                   key=lambda r: (-sum(1 for w in r["warnings"] if w["severity"] == "critical"),
                                  -len(r["warnings"]), r["score"] if r["score"] is not None else 101, r["symbol"]))[:25]
     regime_rows = [{"date": d.strftime("%Y-%m-%d"), "state": res["regime_hist"].get(d)} for d in res["regime_hist"].index[-260:]]
@@ -428,7 +460,9 @@ def summary_payload(res: dict) -> dict:
         "counts": {c: by_signal.get(c, 0) for c in S.CLASSES},
         "coverage": {"total": res["total"], "eligible": sum(1 for r in rows if r["signal"]),
                      "excluded": dict(sorted(res["excluded"].items())),
-                     "illiquid": int((res["tier"] == "illiquid").sum()), "untradeable": int((res["tier"] == "untradeable").sum())},
+                     "illiquid": int((res["tier"] == "illiquid").sum()), "untradeable": int((res["tier"] == "untradeable").sum()),
+                     "bands": dict(sorted(bands.items())), "opportunity_eligible": sum(
+                         1 for r in rows if r["signal"] in ("bullish", "strong_bullish") and tradeable(r))},
         "warnings": {"by_code": dict(sorted(warn_counts.items())), "by_severity": dict(sorted(by_sev.items())),
                      "stocks_with_critical": int(sum(1 for r in rows if any(w["severity"] == "critical" for w in r["warnings"])))},
         "sector_heat": heat,

@@ -79,9 +79,18 @@ export default function SignalMethodology({ method, validation }: { method?: Sig
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Eligibility</div>
             <p className="mt-1 text-[11px] text-slate-400">
               {method.eligibility.min_bars_technical}+ sessions for any signal, {method.eligibility.min_bars_full}+ for a full score;
-              no bar in {method.eligibility.halted_sessions} sessions = halted (class capped). Median traded value below{" "}
-              {(method.liquidity.untradeable_adv_vnd / 1e9).toFixed(2)} bn VND is untradeable (class capped at Neutral); below{" "}
-              {(method.liquidity.min_adv_vnd / 1e9).toFixed(1)} bn VND it is flagged illiquid.
+              no bar in {method.eligibility.halted_sessions} sessions = halted (class capped). ADV20 is the{" "}
+              {method.liquidity.window ?? 20}-session {(method.liquidity.average ?? "simple")} average of traded value and of
+              share volume. Below {(method.liquidity.untradeable_adv_vnd / 1e9).toFixed(2)} bn VND a name is untradeable
+              (class capped at Neutral); below {(method.liquidity.min_adv_vnd / 1e9).toFixed(1)} bn VND it is flagged illiquid.
+              The Opportunity list additionally requires{" "}
+              {((method.liquidity.opportunity_gate?.adv_vnd ?? 1e9) / 1e9).toFixed(1)} bn VND,{" "}
+              {(method.liquidity.opportunity_gate?.adv_vol ?? 50000).toLocaleString("en-US")} shares and fewer than{" "}
+              {method.liquidity.opportunity_gate?.max_zero_volume_days ?? 2} zero-volume sessions; the 1-3 bn band pays a{" "}
+              {Math.round((1 - (method.liquidity.low_band_confidence?.multiplier ?? 0.9)) * 100)}% confidence penalty capped
+              at {method.liquidity.low_band_confidence?.cap ?? 80}, and a volatility spike below{" "}
+              {((method.liquidity.false_breakout_guard?.adv_vnd ?? 3e9) / 1e9).toFixed(0)} bn halves the weight of the
+              volume-derived flow factors.
             </p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
