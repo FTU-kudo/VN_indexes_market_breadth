@@ -81,10 +81,12 @@ The Risks list contains every warning-bearing name that passes the gate **plus**
 `ADV20_VAL < 0.5 bn`. Those carry the **`EXIT_RISK`** warning (`ILLIQUID / EXIT RISK` in the table): a position that
 cannot be exited is a risk, and excluding it from both lists is how it disappears from view.
 
-### 3.4 Signals — Confidence penalty in the `low` band
+### 3.4 Signals — Confidence penalty below `tradeable`
 
-`1.0 bn ≤ ADV20_VAL < 3.0 bn` (or `50,000 ≤ ADV20_VOL < 100,000`): confidence is multiplied by **0.9 and capped at
-80**. Technical indicators on a thin float produce more false positives than the same numbers on a deep one — slippage,
+Every band below `tradeable` — `low`, `illiquid`, `unknown` — has its confidence multiplied by **0.9 and capped at
+80**. Keying on "anything thinner than tradeable" rather than on the `low` band alone matters for high-priced, thin-float
+names: DHA trades 1.97 bn VND a day but only 32,515 shares, so it is `illiquid` (tier `liquid` by value, band `illiquid`
+by share count) — without this rule it would keep a confidence of 97. Technical indicators on a thin float produce more false positives than the same numbers on a deep one — slippage,
 gap risk and one-order prints all read as "momentum". The **score is not touched**: a penalty applied to the score
 would silently rewrite the ranking, and the engine's rule is that liquidity gates and annotates but does not quietly
 move a class.
@@ -121,7 +123,7 @@ single order moving a shallow book is evidence of accumulation. Money-flow facto
 | `LIQ_INST_ADV_VND` / `_ADV_VOL` | 20.0 bn / 300,000 | `institutional` band |
 | `SIGNAL_OPP_ADV_VND` / `_ADV_VOL` / `_MAX_ZERO_DAYS` | 1.0 bn / 50,000 / 2 | Opportunities gate |
 | `SIGNAL_LOW_LIQ_ADV_VND` / `_ADV_VOL` | 3.0 bn / 100,000 | `LOW_LIQUIDITY`, confidence penalty |
-| `SIGNAL_LOW_LIQ_CONF_MULT` / `_CAP` | 0.9 / 80 | confidence penalty |
+| `SIGNAL_LOW_LIQ_CONF_MULT` / `_CAP` | 0.9 / 80 | confidence penalty (every band below `tradeable`) |
 | `SIGNAL_FBREAK_ADV_VND` / `_DAMP` | 3.0 bn / 0.5 | false-breakout guard |
 | `SIGNAL_EXIT_RISK_ADV_VND` | 0.5 bn | `EXIT_RISK` |
 | `SIGNAL_MIN_ADV_VND` / `SIGNAL_UNTRADEABLE_ADV_VND` | 1.0 bn / 0.1 bn | `ILLIQUID`, class cap |
