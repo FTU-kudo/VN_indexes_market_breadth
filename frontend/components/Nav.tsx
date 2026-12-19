@@ -11,6 +11,8 @@ import TickerCommandSearch from "./TickerCommandSearch";
 type NavItem = {
   href: string;
   label: string;
+  /** Shorter label for the bar below 1700px, where nine full labels plus the utilities do not fit. */
+  short: string;
   icon: React.ComponentType<{ className?: string }>;
   match: (p: string, fundamental: boolean) => boolean;
   iconCls: string;
@@ -19,15 +21,15 @@ type NavItem = {
 };
 
 const ITEMS: NavItem[] = [
-  { href: "/", label: "Overview", icon: LayoutDashboard, match: (p) => p === "/", iconCls: "text-blue-600 dark:text-blue-400", hoverCls: "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/50 dark:hover:text-blue-300" },
-  { href: "/market-analysis", label: "Market Analysis", icon: BarChart3, match: (p) => p.startsWith("/market-analysis"), iconCls: "text-teal-600 dark:text-teal-400", hoverCls: "hover:bg-teal-50 hover:text-teal-700 dark:hover:bg-teal-950/50 dark:hover:text-teal-300", title: "Comprehensive Vietnamese index technical analysis" },
-  { href: "/breadth", label: "Market breadth", icon: Activity, match: (p) => p.startsWith("/breadth"), iconCls: "text-emerald-600 dark:text-emerald-400", hoverCls: "hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300", title: "Advance/decline ratios & market internals" },
-  { href: "/valuation", label: "Valuation", icon: Scale, match: (p) => p.startsWith("/valuation"), iconCls: "text-violet-600 dark:text-violet-400", hoverCls: "hover:bg-violet-50 hover:text-violet-700 dark:hover:bg-violet-950/50 dark:hover:text-violet-300" },
-  { href: "/stock/VIC?view=fundamental", label: "Fundamentals", icon: FileSpreadsheet, match: (p, f) => p.startsWith("/stock") && f, iconCls: "text-amber-600 dark:text-amber-400", hoverCls: "hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/50 dark:hover:text-amber-300" },
-  { href: "/screener", label: "Screener", icon: SlidersHorizontal, match: (p) => p.startsWith("/screener"), iconCls: "text-cyan-600 dark:text-cyan-400", hoverCls: "hover:bg-cyan-50 hover:text-cyan-700 dark:hover:bg-cyan-950/50 dark:hover:text-cyan-300" },
-  { href: "/signals", label: "Signals", icon: Sparkles, match: (p) => p.startsWith("/signals"), iconCls: "text-fuchsia-600 dark:text-fuchsia-400", hoverCls: "hover:bg-fuchsia-50 hover:text-fuchsia-700 dark:hover:bg-fuchsia-950/50 dark:hover:text-fuchsia-300", title: "Opportunity signals, risk warnings and how well they have been validated" },
-  { href: "/stock/VIC", label: "Stock analysis", icon: CandlestickChart, match: (p, f) => p.startsWith("/stock") && !f, iconCls: "text-rose-600 dark:text-rose-400", hoverCls: "hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/50 dark:hover:text-rose-300" },
-  { href: "/monitor", label: "Data monitor", icon: Database, match: (p) => p.startsWith("/monitor"), iconCls: "text-indigo-600 dark:text-indigo-400", hoverCls: "hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-950/50 dark:hover:text-indigo-300", title: "Real-time pipeline & feed health" },
+  { href: "/", label: "Overview", short: "Overview", icon: LayoutDashboard, match: (p) => p === "/", iconCls: "text-blue-600 dark:text-blue-400", hoverCls: "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/50 dark:hover:text-blue-300" },
+  { href: "/market-analysis", label: "Market Analysis", short: "Analysis", icon: BarChart3, match: (p) => p.startsWith("/market-analysis"), iconCls: "text-teal-600 dark:text-teal-400", hoverCls: "hover:bg-teal-50 hover:text-teal-700 dark:hover:bg-teal-950/50 dark:hover:text-teal-300", title: "Comprehensive Vietnamese index technical analysis" },
+  { href: "/breadth", label: "Market breadth", short: "Breadth", icon: Activity, match: (p) => p.startsWith("/breadth"), iconCls: "text-emerald-600 dark:text-emerald-400", hoverCls: "hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300", title: "Advance/decline ratios & market internals" },
+  { href: "/valuation", label: "Valuation", short: "Valuation", icon: Scale, match: (p) => p.startsWith("/valuation"), iconCls: "text-violet-600 dark:text-violet-400", hoverCls: "hover:bg-violet-50 hover:text-violet-700 dark:hover:bg-violet-950/50 dark:hover:text-violet-300" },
+  { href: "/stock/VIC?view=fundamental", label: "Fundamentals", short: "Fundamentals", icon: FileSpreadsheet, match: (p, f) => p.startsWith("/stock") && f, iconCls: "text-amber-600 dark:text-amber-400", hoverCls: "hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/50 dark:hover:text-amber-300" },
+  { href: "/screener", label: "Screener", short: "Screener", icon: SlidersHorizontal, match: (p) => p.startsWith("/screener"), iconCls: "text-cyan-600 dark:text-cyan-400", hoverCls: "hover:bg-cyan-50 hover:text-cyan-700 dark:hover:bg-cyan-950/50 dark:hover:text-cyan-300" },
+  { href: "/signals", label: "Signals", short: "Signals", icon: Sparkles, match: (p) => p.startsWith("/signals"), iconCls: "text-fuchsia-600 dark:text-fuchsia-400", hoverCls: "hover:bg-fuchsia-50 hover:text-fuchsia-700 dark:hover:bg-fuchsia-950/50 dark:hover:text-fuchsia-300", title: "Opportunity signals, risk warnings and how well they have been validated" },
+  { href: "/stock/VIC", label: "Stock analysis", short: "Stock", icon: CandlestickChart, match: (p, f) => p.startsWith("/stock") && !f, iconCls: "text-rose-600 dark:text-rose-400", hoverCls: "hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/50 dark:hover:text-rose-300" },
+  { href: "/monitor", label: "Data monitor", short: "Monitor", icon: Database, match: (p) => p.startsWith("/monitor"), iconCls: "text-indigo-600 dark:text-indigo-400", hoverCls: "hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-950/50 dark:hover:text-indigo-300", title: "Real-time pipeline & feed health" },
 ];
 
 function NavInner() {
@@ -36,7 +38,7 @@ function NavInner() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const linkCls = (item: NavItem, active: boolean) =>
-    `group inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[13px] font-semibold transition-all duration-150 ${
+    `group inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-[12.5px] font-semibold transition-all duration-150 ${
       active
         ? "bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 text-white shadow-md shadow-indigo-500/30"
         : `text-slate-200 hover:scale-[1.02] ${item.hoverCls}`
@@ -53,19 +55,20 @@ function NavInner() {
                 <path d="M3 16l4-5 4 3 5-7 5 4" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </span>
-            <span className="bg-gradient-to-r from-blue-700 via-blue-500 to-cyan-500 bg-clip-text text-[17px] font-extrabold tracking-tight text-transparent dark:from-blue-400 dark:via-indigo-400 dark:to-cyan-300">
+            <span className="hidden bg-gradient-to-r from-blue-700 via-blue-500 to-cyan-500 bg-clip-text text-[17px] font-extrabold tracking-tight text-transparent min-[1360px]:inline dark:from-blue-400 dark:via-indigo-400 dark:to-cyan-300">
               VN Market Intelligence
             </span>
           </Link>
 
-          <nav className="hidden min-w-0 items-center gap-1 overflow-x-auto lg:flex [scrollbar-width:none]">
+          <nav className="hidden min-w-0 items-center gap-0.5 overflow-x-auto xl:flex [scrollbar-width:none]">
             {ITEMS.map((item) => {
               const Icon = item.icon;
               const active = item.match(p, fundamental);
               return (
                 <Link key={item.label} href={item.href} title={item.title} className={linkCls(item, active)}>
                   <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? "text-white" : item.iconCls}`} aria-hidden />
-                  <span>{item.label}</span>
+                  <span className="min-[1700px]:hidden">{item.short}</span>
+                  <span className="hidden min-[1700px]:inline">{item.label}</span>
                 </Link>
               );
             })}
@@ -75,7 +78,7 @@ function NavInner() {
         {/* Right: Compact Utilities */}
         <div className="flex shrink-0 items-center gap-2">
           <TickerCommandSearch />
-          <div className="hidden sm:block">
+          <div className="hidden min-[1500px]:block">
             <Clock />
           </div>
           <span className="hidden h-4 w-px bg-slate-800 sm:block" aria-hidden />
@@ -84,7 +87,7 @@ function NavInner() {
             type="button"
             onClick={() => setMobileOpen((v) => !v)}
             aria-label="Toggle navigation"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-950 lg:hidden"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-950 xl:hidden"
           >
             {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
@@ -94,7 +97,7 @@ function NavInner() {
 
       {/* Mobile / Tablet drawer */}
       {mobileOpen && (
-        <nav className="space-y-1 border-t border-slate-800 bg-slate-950 px-4 py-3 lg:hidden">
+        <nav className="space-y-1 border-t border-slate-800 bg-slate-950 px-4 py-3 xl:hidden">
           {ITEMS.map((item) => {
             const Icon = item.icon;
             const active = item.match(p, fundamental);

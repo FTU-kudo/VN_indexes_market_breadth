@@ -348,8 +348,11 @@ def outcomes_payload(picks: Sequence[Mapping], as_of, min_sample: int | None = N
     """`data/tracker/outcomes.json`: aggregates plus coverage. The per-pick rows live in picks/<as_of>.json."""
     horizons = dict(C.TRACKER_HORIZONS if horizons is None else horizons)
     min_sample = C.TRACKER_MIN_SAMPLE if min_sample is None else int(min_sample)
+    days = sorted({p["as_of"] for p in picks})
     return {
         "as_of": pd.Timestamp(as_of).strftime("%Y-%m-%d"),
+        # The journal dates, so a reader (the site card) can fetch the per-day picks it wants without guessing them.
+        "days": days,
         "benchmark": C.BENCHMARK,
         "horizons": {k: int(v) for k, v in horizons.items()},
         "min_sample": int(min_sample),

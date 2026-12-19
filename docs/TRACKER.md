@@ -135,14 +135,27 @@ entry is the day the step ships.
 
 ## 8. What the owner sees
 
-One card, next to the existing validation card on the Signals tab (no restyle, same components):
+**Shipped:** one card on the Signals tab, between the market-liquidity strip and the Opportunities/Risks table
+(`frontend/components/signals/TrackRecord.tsx`, read through `frontend/lib/tracker.ts`). It renders without data — a
+one-line note — so an empty deployment never looks broken.
 
-- **“Track record — published picks”** with a horizon switcher (`1w` `1m` `3m` `1y`), a row per class and one for the
-  shadow list, each showing hit rate, mean excess and `n`.
-- A coverage line: *“first pick 2026-12-22 · 34 sessions · 850 picks · 1m: 340 evaluated”* so nobody mistakes an empty
-  column for a good one.
-- A per-pick drawer: entry date, entry price, current price, return, excess, worst drawdown, and the warning/liquidity
-  facts recorded at entry.
+- **“Track record”** with a horizon switcher (`1w` `1m` `3m` `1y`, a dot on the ones that are readable), a row per class
+  and one total per list, each showing `n`, measured `n_ok`, the verdict and the Newey-West `t`. A cell below the
+  minimum sample reads *“not enough data yet (7 of 30)”* — never a hit rate from seven names.
+- A coverage line: *“first pick 2026-12-18 · 1 session · 31 picks — evaluated 1w 0/30 · …”* so nobody mistakes an empty
+  column for a good one, plus a `collecting · 0 of 4 columns readable` chip.
+- **“Tracked stocks”** — the frozen picks of the most recent sessions (up to five files, newest first, Opportunities
+  before Strong bullish): entry date, entry price, the live close from the snapshot, change since picked (marked as *not
+  a horizon*: no costs, no index leg), and one column per horizon holding the excess once the window is complete and
+  `sessions so far / needed` until then. `adjusted` marks a pick whose stored entry price moved (basis drift),
+  `reconstructed` marks backfill rows.
+- Tooltips carry the rest of the per-pick detail: exit date and close, gross return, index return, excess, worst close
+  in the window, and the round-trip cost frozen at entry. **Not built yet:** the standalone drawer and the
+  warning/liquidity facts per pick — they are in the journal, the card just does not open them yet.
+
+The nav bar had to change to keep "Data monitor" reachable once this card existed: the bar now starts at `xl`, shows
+short labels below 1700px (`Analysis`, `Breadth`, `Stock`, `Monitor`), drops the brand text below 1360px and the clock
+below 1500px, and keeps the full labels in the tablet drawer.
 
 ## 9. When each column becomes readable
 
@@ -164,7 +177,7 @@ The reconstructed backfill (§7) is the only way to say something useful before 
 | 1 **(shipped)** | `backend/tracker.py` + `backend/calculate_tracker.py`, journal for `opportunities` and `strong`, outcome table, tests | `data/tracker/*.json`, workflow step |
 | 2 | `shadow` and `risks` lists (the gate comparison and the inverted-signal check) | same files, three more rows |
 | 3 | backfill command, labelled `reconstructed` | a year of evidence |
-| 4 | the card on the Signals tab + per-pick drawer | visible answer |
+| 4 **(card shipped)** | the card on the Signals tab + per-pick drawer | visible answer |
 | 5 | splits by tier, regime and entity type; calibration curve | research view |
 
 Phase 1 is small: one pure module, one I/O module, one workflow line, and tests for the four things that break —
@@ -199,7 +212,9 @@ horizon alignment on the trading calendar, the frozen entry price, `no_bar` hand
 | Nightly step after the signals step, `continue-on-error` | `.github/workflows/daily_update.yml` |
 | 23 tests: session alignment, missing bars, pending, `no_bar`, `stale`, no entry bar, frozen benchmark, costs, max adverse, basis drift, no-look-ahead (truncated history gives the same outcome), minimum sample, published≠reconstructed, coverage, write-once journal, end-to-end rebuild | `tests/test_tracker.py` |
 | Data check: journal says what date it is, has a benchmark level, and every pick has a frozen entry price; group counts add up | `tools/check_data.py::check_tracker` |
+| The card: horizon switcher, per-class rows with `n`, a coverage line, the tracked-stock table with the live mark and the four horizon columns | `frontend/components/signals/TrackRecord.tsx`, `frontend/lib/tracker.ts` |
+| 1,361 node checks on the wording and the rules, including the real `data/tracker/*.json` shapes | `tools/test_tracker_logic.mjs` |
 
-Not in phase 1: the `shadow` and `risks` lists (phase 2), the `reconstructed` backfill (phase 3), the card on the
-Signals tab and the per-pick drawer (phase 4), tier/regime splits (phase 5). Nor is there an erratum mechanism yet:
+Not built yet: the `shadow` and `risks` lists (phase 2), the `reconstructed` backfill (phase 3), the per-pick drawer
+(phase 4, the table covers it for now), tier/regime splits (phase 5). Nor is there an erratum mechanism yet:
 `save_journal` refuses to rewrite a frozen day, which is the safe half of the rule — the correction path is phase 2.
