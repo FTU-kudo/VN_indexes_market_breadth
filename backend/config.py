@@ -94,7 +94,8 @@ ERA_SPLIT = date(2020, 1, 1)
 # All thresholds are theory/literature defaults frozen BEFORE looking at any evaluation result.
 # Change one here, re-run `python -m backend.calculate_signals`, and the method block in the output
 # records the new value (docs/SIGNALS.md explains each one).
-SIGNAL_METHOD_VERSION = "1.1.0"   # 1.1.0 = liquidity bands, opportunity gate, volume-factor damping
+SIGNAL_METHOD_VERSION = "1.2.0"   # 1.2.0 = liquidity tiers L1-L5, hard liquidity gate, cost-aware net score
+# 1.1.0 = liquidity bands, opportunity gate, volume-factor damping
 SIGNAL_SCORE_SESSIONS = 260          # sessions of scores computed each run (hysteresis + score history)
 SIGNAL_SCORE_HISTORY_DAYS = 120      # written to data/signals/score_history.json
 SIGNAL_HISTORY_BARS = 1560           # price window used by the daily run (~5 years: own-history percentiles + 12m momentum)
@@ -126,6 +127,39 @@ SIGNAL_LOW_LIQ_CONF_CAP = 80.0        # ... and never above 80 in the low band
 SIGNAL_FBREAK_ADV_VND = 3_000_000_000   # false-breakout guard: below this, a VOL_SPIKE halves the volume factors
 SIGNAL_FBREAK_DAMP = 0.5
 SIGNAL_EXIT_RISK_ADV_VND = 500_000_000  # bearish/avoid below this -> ILLIQUID / EXIT RISK in the Risks list
+
+# ---- Liquidity tiers L1-L5 (method 1.2.0; docs/LIQUIDITY_SCAN.md measures the distribution before these were frozen)
+# The tier comes from the 20-session MEDIAN traded value (VND), not the mean: within one name the mean is 1.3x the
+# median for a typical HOSE symbol and 46x at p99, so a single block print can lift a dormant name over a value line.
+# Boundaries are the owner's decision (round 10, Q3). The starting guess of a 2.0 bn L3 floor put 81% of the market in
+# L5; measured, the 3.0 bn floor is the same line as LIQ_TRADE_ADV_VND, so the tiers and the bands cannot disagree.
+# The same value lines apply on HOSE, HNX and UPCOM: a per-board table would make "L3" mean something different on each.
+LIQ_TIER_EDGES_VND = (("L1", 50_000_000_000), ("L2", 10_000_000_000), ("L3", 3_000_000_000), ("L4", 500_000_000))
+LIQ_TIERS = ("L1", "L2", "L3", "L4", "L5")
+LIQ_TIER_TOP = ("L1", "L2", "L3")        # the only tiers allowed to carry a bullish or strong-bullish label
+# Hard gate (method 1.2.0): L5 / illiquid band / halted / limit-locked -> Neutral, L4 -> at most Bullish.
+LIQ_GATE_BLOCK_TIERS = ("L5",)
+LIQ_GATE_CAP_TIERS = {"L4": 3}          # class index 3 = bullish; a bearish or avoid name is never moved up by this
+# Position and cost assumptions. ASSUMPTION - VERIFY with the owner's own numbers before trusting net_score or
+# days_to_exit; both feed the Exit column and the cost-adjusted score only, never the class.
+LIQ_POSITION_VND = 1_000_000_000        # ASSUMPTION - VERIFY: 1 bn VND position (round 10, Q2: kept as the default)
+LIQ_PARTICIPATION = 0.10                # ASSUMPTION - VERIFY: at most 10% of a session's traded value per day
+LIQ_IMPACT_COEF = 0.10                  # ASSUMPTION - VERIFY: sqrt impact = coef x daily vol x sqrt(participation)
+LIQ_EXIT_WARN_DAYS = 5.0                # days_to_exit above this -> EXIT_DIFFICULT
+LIQ_STALE_DAYS_WARN = 10                # unchanged closes inside 20 -> STALE_PRICE. Measured 2026-12-18: a
+                                        # threshold of 4 fires on 80% of the universe (243 symbols are flat on
+                                        # all 20 sessions), 10 fires on 850 and still means "mostly non-trades"
+LIQ_WIDE_SPREAD_BPS = 100.0             # Corwin-Schultz estimate above this -> WIDE_SPREAD (measured p90 is 120)
+LIQ_CONCENTRATION_WARN = 0.50           # one session carrying half the window's volume -> VOLUME_CONCENTRATION
+LIQ_DRY_TREND = 0.50                    # median value(20) / median value(120) below this -> LIQUIDITY_DRYING_UP
+LIQ_LIMIT_LOCK_DAYS = 1                 # a limit-locked session in the last 5 -> LIMIT_LOCKED_FLOOR
+LIQ_MARKET_WINDOW = 250                 # sessions of market traded value kept for the regime percentile
+LIQ_MARKET_THIN_PCT = 20.0              # market traded value below this percentile -> thin (MARKET_LIQUIDITY_DRY)
+LIQ_MARKET_AMPLE_PCT = 50.0             # ... above this -> ample, in between -> normal
+LIQ_SCORE_BPS_PER_POINT = 10.0          # ASSUMPTION - VERIFY: net_score loses 1 point per 10 bps of round-trip cost
+LIQ_SCORE_MAX_PENALTY = 20.0            # net_score is never more than this many points below score
+LIQ_SCORE_WEIGHTS = {"value": 0.45, "exit": 0.25, "stability": 0.15, "smooth": 0.15}   # liq_score components
+
 SIGNAL_FAMILY_WEIGHTS = {"trend": 0.25, "momentum": 0.25, "rel_strength": 0.15, "flow": 0.10,
                          "value_quality": 0.15, "risk": 0.10}
 SIGNAL_FAMILY_MIN_AVAILABLE = 0.60   # a family needs this share of its weight, else n/a

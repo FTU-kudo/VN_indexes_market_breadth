@@ -157,40 +157,53 @@ symbols); the 250-day 20th percentile is 10.81 Tn and the median 14.60 Tn, so th
 percentile**. A `MARKET_LIQUIDITY_DRY` warning tied to the p20 line would be **lit on day one** — a visible change to the
 tab that needs the owner's acknowledgement (question 6).
 
-## 5. What the gate would do to the live tab (§5, §11.3)
+## 5. What the gate did to the live tab (§5, §11.3)
 
-Applied to `data/signals/snapshot.json` on 2026-12-18, with the proposal (L3 ≥ 3 bn):
+**Measured, not projected.** The gate is now implemented (method 1.2.0) and this is the before/after on the same data,
+2026-12-18. Tiers: L1 42 · L2 72 · L3 60 · L4 113 · L5 1,229.
 
-| class | symbols | L1 | L2 | L3 | L4 | L5 | kept under an L4/L5 gate |
-|---|---|---|---|---|---|---|---|
-| Strong bullish | 19 | 1 | 3 | 2 | 8 | 5 | **6** |
-| Bullish | 90 | 7 | 9 | 13 | 22 | 39 | **29** |
-| Neutral | 924 | 17 | 29 | 26 | 34 | 818 | 72 |
-| Bearish | 353 | 17 | 28 | 12 | 34 | 262 | 57 |
-| Avoid | 102 | 0 | 1 | 6 | 11 | 84 | 7 |
-
-The surviving Strong-bullish names are **MSB, NAF, ABB, KLB, PET, BFC** (110.6 / 41.2 / 10.0 / 33.4 / 7.6 / 5.2 bn median
-traded value). The list is topped today by exactly the names the owner's screenshot complains about: CLI 1.93 bn (L4),
-TMB 1.36, DHA 1.18, VGR 1.16, LLM 0.90, CAT 0.81, CST 0.78, SBG 0.73, then SZB 0.17 / PTD 0.16 / L10 0.15 / CVN 0.11 (L5).
-Of the 109 bullish + strong names, **71 carry `ILLIQUID`/`LOW_LIQUIDITY`** and **24 had a 0.00% session today**.
-
-The "before/after" for the PR (§11.3) will therefore be: Strong bullish **19 → 6**, Bullish **90 → 29**, i.e. **74 of the
-109 bullish labels re-classed** (71 of those 109 already carry `ILLIQUID`/`LOW_LIQUIDITY` today). Under the spec's 2 bn
-guess the surviving Strong-bullish names are the same six, and only 15 names across the whole market move between L3 and
-L4 — the boundary matters far less than the gate itself.
-
-## 6. Open questions (§12) — these block Phase 1
-
-| # | question | what the data says |
+| class | before (1.1.0) | after (1.2.0) |
 |---|---|---|
-| 1 | "liquidation" = liquidity, and is the forced-selling flag (§9) wanted? | Read as *liquidity* throughout. §9 is a separate model; not started. |
-| 2 | Position size (default 1 bn VND) and participation cap (10%)? | Fine as defaults. At 1 bn / 10%, no L1–L3 name needs more than 5 sessions; the flag only bites below 3 bn. |
-| 3 | Tier boundaries after the real distribution; stricter HNX/UPCOM? | **Replace the guess with L1 ≥ 50, L2 10–50, L3 3–10, L4 0.5–3, L5 < 0.5 bn** → 42 / 72 / 60 / 112 / 1,229. Same value lines on all three exchanges (a VN30 name and an HNX30 name at 5 bn are not equally easy to trade, but splitting the lines would make tiers incomparable across the site) and **map L1–L5 onto the existing `classify()` bands** instead of adding a second vocabulary. Optional: a HOSE-only L3 floor of 1 bn to keep VN100 constituents out of L4. |
-| 4 | Approve the §6.3 append-only daily snapshot (`data/liquidity/daily/…`)? | Not started; collection logic untouched until approved. 4.2 is why it is worth having. |
-| 5 | Fees / tax / impact coefficient for `net_score`? | Need the owner's numbers. Otherwise I will assume 0.15% brokerage each way, 0.1% sell tax, impact `0.1 × σ × sqrt(participation)` and mark all three "assumption — verify". |
-| 6 | "Liquid only" default on or off? | If on, the default Strong-bullish view is **6 names, not 19**, and `MARKET_LIQUIDITY_DRY` is lit on day one (4.6). Confirm both are wanted before the UI changes. |
+| strong_bullish | 19 | **6** |
+| bullish | 90 | **42** |
+| neutral | 924 | **985** |
+| bearish | 353 | 353 |
+| avoid | 102 | 102 |
 
-## 7. Not done
+The 6 survivors are **MSB, NAF, ABB, KLB, PET, BFC** (110.6 / 41.2 / 10.0 / 33.4 / 7.6 / 5.2 bn median traded value).
+The names that topped the list before — CLI 1.93 bn (L4), TMB 1.36, DHA 1.18, VGR 1.16, LLM 0.90, CAT 0.81, CST 0.78,
+SBG 0.73, SZB 0.17, PTD 0.16, L10 0.15, CVN 0.11 — are capped at Neutral and now carry the reason on the row.
 
-No change to `backend/liquidity.py`, `backend/signals.py`, `backend/calculate_signals.py`, `backend/config.py`, any JSON
-under `data/`, or the frontend. No `method_version` bump. `tools/liquidity_scan.py` and this page are the only additions.
+What the gate actually changed: **63 classes capped** — 44 by tier L5, 17 by the illiquid band, 2 by the L4 ceiling
+(two Strong-bullish names drop to Bullish). Bullish labels went **109 → 48**. The Opportunities list still holds 25
+names and every one of them is L1–L3; the Risks list still carries the thin bearish names on purpose.
+
+The regression test `tests/test_liquidity.py::test_the_live_snapshot_never_shows_a_thin_name_as_an_opportunity` asserts
+that no bullish label sits in L5, on an illiquid band or under a floor lock, that no Strong-bullish name is outside
+L1–L3, and that no Opportunities entry is outside L1–L3.
+
+New warning population on the same date (all additive codes): `ILLIQUID` 1,266 · `LOW_LIQUIDITY` 1,344 ·
+`STALE_PRICE` 850 · `ZERO_VOLUME_DAYS` 876 · `VOLUME_CONCENTRATION` 366 · `LIQUIDITY_DRYING_UP` 249 · `EXIT_DIFFICULT`
+97 · `WIDE_SPREAD` 114 · `LIMIT_LOCKED_FLOOR` 29. Critical flags stay at **44** — the new codes are warning/info by
+design, so the Critical-flags KPI does not move. Total warnings 7,915 (was 5,707); `LOW_LIQUIDITY` alone is 1,344 rows
+because most of this universe really is below 3 bn VND a day.
+
+## 6. Decisions (§12)
+
+The owner answered in round 10; the answers are now frozen in `backend/config.py`.
+
+| # | question | answer and consequence |
+|---|---|---|
+| 1 | "liquidation" = liquidity, and is §9 wanted? | Read as *liquidity* throughout. §9 `FORCED_SELLING_RISK` is **designed but not shipped**: it lands after the gate is reviewed. |
+| 2 | Position size and participation cap? | **1 bn VND / 10%**, kept as defaults and labelled "assumption — verify" in `config.py`, in the drawer and in `docs/LIQUIDITY.md`. They feed `days_to_exit`, `cost_bps` and `net_score` only. |
+| 3 | Tier boundaries, and stricter HNX/UPCOM? | **L1 ≥ 50, L2 10–50, L3 3–10, L4 0.5–3, L5 < 0.5 bn**, the same value lines on all three boards, mapped onto the existing `classify()` bands. Implemented as `config.LIQ_TIER_EDGES_VND`. Optional HOSE-only 1 bn L3 floor was **not** taken. |
+| 4 | Approve the §6.3 daily snapshot? | **Approved.** `backend/calculate_signals.py` writes `data/liquidity/daily/<as_of>.json` (columnar, ~75 KB, write-if-changed). Collection logic is untouched. |
+| 5 | Fees / tax / impact coefficient? | Brokerage 15 bps per side and 10 bps sell tax are the 1.1.0 values; the impact term `0.1 × daily σ × √participation` is new and marked "assumption — verify". `net_score` = score − cost_bps/10, capped at 20 points. **Still needs the owner's real numbers.** |
+| 6 | "Liquid only" default? | **On by default**, together with `MARKET_LIQUIDITY_DRY` — which is lit today at the 7th percentile (4.6). The screener opens on the 174 L1–L3 names; the toggle turns it off. |
+
+## 7. What Phase 0 changed in the repository
+
+Phase 0 itself added only `tools/liquidity_scan.py` and this page. The implementation that followed (method 1.2.0) is
+described in `docs/LIQUIDITY.md` (metrics, tiers, gate) and `docs/SIGNALS.md` (what moved in the engine and the tab).
+Still out of scope: §8 backtest upgrades (liquidity-constrained portfolios, IC by tier, calibration) and §9
+`FORCED_SELLING_RISK`.

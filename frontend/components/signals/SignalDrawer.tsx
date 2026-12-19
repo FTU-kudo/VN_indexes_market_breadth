@@ -4,8 +4,8 @@ import { ArrowUpRight, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect } from "react";
 import {
-  CLASS_BADGE, CLASS_LABEL, CLASS_MEANING, FAMILY_LABEL, SETUP_LABEL, SEVERITY_BADGE, SignalClass, SignalMethod,
-  SignalRow, classScoreTone, pct, vnd,
+  CLASS_BADGE, CLASS_LABEL, CLASS_MEANING, FAMILY_LABEL, LIQ_TIER_BADGE, LIQ_TIER_LABEL, SETUP_LABEL, SEVERITY_BADGE,
+  SignalClass, SignalMethod, SignalRow, classScoreTone, gateReasonText, pct, vnd,
 } from "@/lib/signals";
 
 /** Right-hand detail panel for one stock. Everything shown comes from the same snapshot row the table shows. */
@@ -80,11 +80,46 @@ export default function SignalDrawer({ row, method, onClose }: { row: SignalRow 
 
         {row.signal_cap ? (
           <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
-            Class capped at Neutral ({row.signal_cap}): {row.signal_cap === "untradeable"
-              ? "20-session traded value is below the untradeable threshold, so the score is shown but not actionable."
-              : "a critical warning applies (see below)."}
+            {gateReasonText(row.signal_cap)}
+            {row.class_before_gate && row.class_before_gate !== row.signal
+              ? ` The score alone would put it at ${CLASS_LABEL[row.class_before_gate as SignalClass] ?? row.class_before_gate}.`
+              : ""}
           </p>
         ) : null}
+
+        <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+          <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+            <div className="text-[10px] uppercase tracking-wider text-slate-500">Median traded value</div>
+            <div className="flex items-center gap-1.5">
+              <span className="font-bold tabular-nums text-slate-200">{vnd(row.median_value_vnd ?? null)}</span>
+              {row.liq_tier ? (
+                <span className={`rounded border px-1 py-0.5 text-[9px] font-bold ${LIQ_TIER_BADGE[row.liq_tier] ?? ""}`} title={LIQ_TIER_LABEL[row.liq_tier] ?? row.liq_tier}>
+                  {row.liq_tier}
+                </span>
+              ) : null}
+            </div>
+            <div className="text-[10px] text-slate-600">
+              {row.turnover_pct === null || row.turnover_pct === undefined ? "turnover –" : `${row.turnover_pct.toFixed(3)}% of market cap`}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+            <div className="text-[10px] uppercase tracking-wider text-slate-500">Exit (1 bn @ 10%)</div>
+            <div className={`font-bold tabular-nums ${row.exit_difficult ? "text-rose-600 dark:text-rose-400" : "text-slate-200"}`}>
+              {row.days_to_exit === null || row.days_to_exit === undefined ? "–" : `${row.days_to_exit.toFixed(1)} d`}
+            </div>
+            <div className="text-[10px] text-slate-600">
+              spread {row.spread_bps === null || row.spread_bps === undefined ? "–" : `${row.spread_bps.toFixed(0)} bps`}
+              {" · "}cost {row.cost_bps === null || row.cost_bps === undefined ? "–" : `${row.cost_bps.toFixed(0)} bps`}
+            </div>
+          </div>
+        </div>
+        <p className="mt-1 text-[10px] leading-snug text-slate-500">
+          Liquidity score {row.liq_score === null || row.liq_score === undefined ? "–" : row.liq_score.toFixed(0)}/100
+          (value, exit, stability, smoothness) · net score{" "}
+          {row.net_score === null || row.net_score === undefined ? "–" : row.net_score.toFixed(1)} after the assumed
+          round-trip cost. Position size, participation cap and the impact coefficient are assumptions — verify; liquidity
+          never moves the score itself.
+        </p>
 
         <h3 className="mt-4 text-[11px] font-bold uppercase tracking-wider text-slate-500">Family scores</h3>
         <div className="mt-1 space-y-1.5">

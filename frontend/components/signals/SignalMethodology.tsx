@@ -92,6 +92,18 @@ export default function SignalMethodology({ method, validation }: { method?: Sig
               {((method.liquidity.false_breakout_guard?.adv_vnd ?? 3e9) / 1e9).toFixed(0)} bn halves the weight of the
               volume-derived flow factors.
             </p>
+            <p className="mt-1 text-[11px] text-slate-400">
+              <b className="text-slate-300">Method {method.version} hard gate.</b> Tiers come from the 20-session{" "}
+              <b>median</b> traded value: {Object.entries(method.liquidity.tiers?.edges_vnd ?? {})
+                .map(([k, v]) => `${k} ≥ ${(v / 1e9).toFixed(1)} bn`).join(" · ")} · L5 below{" "}
+              {((method.liquidity.tiers?.l5_below ?? 5e8) / 1e9).toFixed(1)} bn. Tier L5, an illiquid band, a halt or a floor
+              lock caps a class at Neutral and tier L4 caps it at Bullish — the gate never lifts a class, and the row keeps
+              the class it would have had plus the reason. The Opportunities list requires tier L1–L3. No liquidity number
+              enters the score: {" "}
+              <code className="text-[10px] text-slate-500">net_score</code> = score − cost/10 points is a display penalty.
+              Position {(method.liquidity.position?.size_vnd ?? 1e9) / 1e9} bn VND at{" "}
+              {Math.round((method.liquidity.position?.participation ?? 0.1) * 100)}% participation is an assumption — verify.
+            </p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Price limits used</div>

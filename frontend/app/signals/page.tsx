@@ -9,9 +9,10 @@ import SignalMethodology from "@/components/signals/SignalMethodology";
 import { Loading, Page } from "@/components/Ui";
 import { useJSON } from "@/lib/data";
 import {
-  CLASS_BADGE, CLASS_DOT, CLASS_LABEL, CLASS_MEANING, LIQUIDITY_BANDS, REGIME_LABEL, SETUP_LABEL, SEVERITY_BADGE, SignalChanges,
-  PickRow, SignalClass, SignalRow, SignalSnapshot, SignalSummary, SignalValidation, ScoreHistory, classScoreTone, pct,
-  scoreSeries, vnd, warningLabel,
+  CLASS_BADGE, CLASS_DOT, CLASS_LABEL, CLASS_MEANING, LIQUIDITY_BANDS, LIQ_TIERS, LIQ_TIER_BADGE, LIQ_TIER_LABEL,
+  LIQ_TIER_TOP, REGIME_LABEL, SETUP_LABEL, SEVERITY_BADGE, SignalChanges, LiquidityBlock, PickRow, SignalClass, SignalRow,
+  SignalSnapshot, SignalSummary, SignalValidation, ScoreHistory, classScoreTone, gateReasonText, pct, scoreSeries, vnd,
+  warningLabel,
 } from "@/lib/signals";
 
 type Tab = "opportunities" | "risks";
@@ -47,6 +48,9 @@ export default function SignalsPage() {
   const [setup, setSetup] = useState("");
   const [warning, setWarning] = useState("");
   const [liq, setLiq] = useState("");
+  // "Liquid only" is ON by default (owner decision, round 10 Q6): only tiers L1-L3 (>= 3 bn median traded value) are
+  // shown, because the gate caps everything below at Bullish and those names cannot be entered or exited in size.
+  const [liquidOnly, setLiquidOnly] = useState(true);
   const [sort, setSort] = useState<{ k: SortKey; dir: 1 | -1 }>({ k: "score", dir: -1 });
   const [page, setPage] = useState(0);
 
@@ -94,6 +98,7 @@ export default function SignalsPage() {
       if (setup && !(r.setups ?? []).includes(setup)) return false;
       if (warning && !(r.warnings ?? []).some((w) => w.code === warning)) return false;
       if (liq && (r.liquidity_band ?? "unknown") !== liq) return false;
+      if (liquidOnly && !LIQ_TIER_TOP.includes(r.liq_tier ?? "")) return false;
       return true;
     });
     const dir = sort.dir;
@@ -102,21 +107,23 @@ export default function SignalsPage() {
       const av = a[sort.k] as number | null, bv = b[sort.k] as number | null;
       return dir * ((av ?? -Infinity) - (bv ?? -Infinity));
     });
-  }, [rows, q, cls, critOnly, ex, sector, setup, warning, liq, sort]);
+  }, [rows, q, cls, critOnly, ex, sector, setup, warning, liq, liquidOnly, sort]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pageRows = filtered.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
-  const reset = () => { setQ(""); setCls(""); setCritOnly(false); setEx(""); setSector(""); setSetup(""); setWarning(""); setLiq(""); setPage(0); };
+  const reset = () => { setQ(""); setCls(""); setCritOnly(false); setEx(""); setSector(""); setSetup(""); setWarning(""); setLiq(""); setLiquidOnly(true); setPage(0); };
 
   const downloadCsv = () => {
     const head = ["symbol", "exchange", "sector", "entity_type", "close", "chg_pct", "adv20_vnd", "score", "signal", "confidence",
-      "days_in_signal", "setups", "warnings", "trend", "momentum", "rel_strength", "flow", "value_quality", "risk", "liquidity"];
+      "days_in_signal", "setups", "warnings", "trend", "momentum", "rel_strength", "flow", "value_quality", "risk", "liquidity",
+      "liq_tier", "median_value_vnd", "days_to_exit", "net_score", "gate_reason"];
     const lines = filtered.map((r) => [
       r.symbol, r.exchange, r.sector, r.entity_type, r.close ?? "", r.chg_pct ?? "", r.adv20_vnd ?? "", r.score ?? "",
       r.signal ?? "", r.confidence ?? "", r.days_in_signal ?? "", (r.setups ?? []).join("|"),
       (r.warnings ?? []).map((w) => w.code).join("|"),
       r.sub.trend ?? "", r.sub.momentum ?? "", r.sub.rel_strength ?? "", r.sub.flow ?? "", r.sub.value_quality ?? "",
-      r.sub.risk ?? "", r.data_quality?.liquidity ?? "",
+      r.sub.risk ?? "", r.data_quality?.liquidity ?? "", r.liq_tier ?? "", r.median_value_vnd ?? "",
+      r.days_to_exit ?? "", r.net_score ?? "", r.gate_reason ?? "",
     ].map((v) => (typeof v === "string" && /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : String(v))).join(","));
     const blob = new Blob([[head.join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
@@ -134,6 +141,8 @@ export default function SignalsPage() {
     score: r.score, signal: r.signal, confidence: r.confidence, setups: r.setups ?? [],
     adv20_vnd: r.adv20_vnd, adv20_vol: r.adv20_vol, zero_vol_days_20: r.zero_vol_days_20,
     liquidity_band: r.liquidity_band, close: r.close, chg_pct: r.chg_pct, signal_cap: r.signal_cap ?? null,
+    liq_tier: r.liq_tier ?? null, median_value_vnd: r.median_value_vnd ?? null, days_to_exit: r.days_to_exit ?? null,
+    net_score: r.net_score ?? null, class_before_gate: r.class_before_gate ?? null, gate_reason: r.gate_reason ?? null,
     warnings: r.warnings ?? [], drivers: (r.drivers ?? []).map((d) => d.factor),
   });
   const nCritical = (r: SignalRow) => (r.warnings ?? []).filter((w) => w.severity === "critical").length;
@@ -267,6 +276,8 @@ export default function SignalsPage() {
         </button>
       </div>
 
+      <MarketLiquidity liq={snap.data.liquidity ?? summary.data?.liquidity} />
+
       {/* Opportunities | Risks */}
       <section className="rounded-xl border border-slate-800 bg-slate-900 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 p-2.5">
@@ -304,8 +315,10 @@ export default function SignalsPage() {
               : cls
                 ? <>{riskSide ? "Worst" : "Top"} 25 by score among {CLASS_LABEL[cls as SignalClass]} names ({counts[cls] ?? "–"} today);
                     the full list is in the table below. Click a row for the full breakdown.</>
-                : <>Top 25 by score among names that pass the liquidity gate (ADV20 ≥ 1.0 bn VND, ≥ 50k shares, &lt; 2 dead
-                    sessions in 20); risks also list bearish names too thin to exit. Click a row for the full breakdown.</>}
+                : <>Top 25 by score among names that pass the liquidity gate: tier L1–L3 (median traded value ≥ 3 bn VND),
+                    ADV20 ≥ 1.0 bn, ≥ 50k shares and &lt; 2 dead sessions in 20; risks also list bearish names too thin to
+                    exit. A name in tier L4 can never rise above Bullish and tier L5 is capped at Neutral. Click a row for
+                    the full breakdown.</>}
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -314,7 +327,7 @@ export default function SignalsPage() {
               <tr>
                 <th>Symbol</th><th>Class</th><th className="text-right">Score</th><th className="text-right">Conf.</th>
                 <th className="text-right">Close</th><th className="text-right">1D</th><th className="text-right">ADV20</th>
-                <th>Setups</th><th className="w-32">120 sessions</th><th>Top warnings</th>
+                <th>Liquidity</th><th>Setups</th><th className="w-32">120 sessions</th><th>Top warnings</th>
               </tr>
             </thead>
             <tbody>
@@ -332,9 +345,8 @@ export default function SignalsPage() {
                         : <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${CLASS_BADGE[p.signal]}`}>{CLASS_LABEL[p.signal]}</span>}
                       {(row?.signal_cap ?? p.signal_cap) ? (
                         <span
-                          title={(row?.signal_cap ?? p.signal_cap) === "untradeable"
-                            ? "Capped at Neutral: ADV20 is below the untradeable threshold, so the score is shown but the class cannot be bullish."
-                            : "Capped at Neutral: a critical warning applies, whatever the score says."}
+                          title={`${gateReasonText(row?.signal_cap ?? p.signal_cap)}${
+                            row?.class_before_gate ? ` Was ${CLASS_LABEL[row.class_before_gate as SignalClass] ?? row.class_before_gate}.` : ""}`}
                           className="ml-1 rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
                         >
                           capped
@@ -348,6 +360,7 @@ export default function SignalsPage() {
                       {p.chg_pct === null ? "–" : `${p.chg_pct > 0 ? "+" : ""}${p.chg_pct.toFixed(2)}%`}
                     </td>
                     <td className="text-right tabular-nums text-slate-400" title={`${p.liquidity_band ?? "–"} · ${p.zero_vol_days_20 ?? "–"} zero-volume session(s) in 20`}>{vnd(p.adv20_vnd)}</td>
+                    <td><TierBadge tier={p.liq_tier} median={p.median_value_vnd} days={p.days_to_exit} /></td>
                     <td className="text-[10px] text-cyan-700 dark:text-cyan-400">
                       {(p.setups ?? []).map((s) => SETUP_LABEL[s] ?? s).join(", ") || <span className="text-slate-600">–</span>}
                     </td>
@@ -362,7 +375,7 @@ export default function SignalsPage() {
                 );
               })}
               {picks.length === 0 ? (
-                <tr><td colSpan={10} className="py-4 text-center text-xs text-slate-500">
+                <tr><td colSpan={11} className="py-4 text-center text-xs text-slate-500">
                   {critOnly ? "No stock carries a critical flag today."
                     : cls ? `No stock is classed ${CLASS_LABEL[cls as SignalClass]} today.`
                     : "No stock in this list today."}
@@ -395,6 +408,17 @@ export default function SignalsPage() {
           <Select value={setup} onChange={(v) => { setSetup(v); setPage(0); }} options={[["", "Any setup"], ...setups.map((s) => [s, SETUP_LABEL[s] ?? s] as [string, string])]} />
           <Select value={warning} onChange={(v) => { setWarning(v); setPage(0); }} options={[["", "Any warning"], ...warningCodes.map((c) => [c, c] as [string, string])]} />
           <Select value={liq} onChange={(v) => { setLiq(v); setPage(0); }} options={[["", "Any liquidity"], ...LIQUIDITY.map((l) => [l, l] as [string, string])]} />
+          <button
+            type="button"
+            aria-pressed={liquidOnly}
+            onClick={() => { setLiquidOnly(!liquidOnly); setPage(0); }}
+            title="Liquid only (default): tiers L1–L3, i.e. a median traded value of at least 3 bn VND a day. Everything below is capped at Bullish by the gate and cannot be entered or exited in size. Turn it off to see the whole universe."
+            className={`inline-flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] font-semibold ${liquidOnly
+              ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
+              : "border-slate-700 text-slate-300 hover:border-slate-500"}`}
+          >
+            Liquid only
+          </button>
           <div className="ml-auto flex items-center gap-1.5">
             <select value={`${sort.k}:${sort.dir}`} onChange={(e) => { const [k, d] = e.target.value.split(":"); setSort({ k: k as SortKey, dir: Number(d) as 1 | -1 }); }} className="text-xs">
               {SORTS.flatMap((s) => [[`${s.k}:-1`, `${s.label} ↓`], [`${s.k}:1`, `${s.label} ↑`]] as [string, string][]).map(([v, l]) => (
@@ -418,7 +442,8 @@ export default function SignalsPage() {
                 <th>Symbol</th><th>Class</th><th className="text-right">Score</th><th className="text-right">Conf.</th>
                 <th className="text-right">Trend</th><th className="text-right">Mom.</th><th className="text-right">RS</th>
                 <th className="text-right">Flow</th><th className="text-right">Value</th><th className="text-right">Risk</th>
-                <th className="text-right">ADV20</th><th className="text-right">In class</th><th>Setups / warnings</th>
+                <th className="text-right">ADV20</th><th>Liquidity</th><th className="text-right">Net score</th>
+                <th className="text-right">In class</th><th>Setups / warnings</th>
               </tr>
             </thead>
             <tbody>
@@ -431,9 +456,8 @@ export default function SignalsPage() {
                       : <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${CLASS_BADGE[r.signal]}`}>{CLASS_LABEL[r.signal]}</span>}
                     {r.signal_cap ? (
                       <span
-                        title={r.signal_cap === "untradeable"
-                          ? "Capped at Neutral: ADV20 is below the untradeable threshold."
-                          : "Capped at Neutral: a critical warning applies, whatever the score says."}
+                        title={`${gateReasonText(r.signal_cap)}${
+                          r.class_before_gate ? ` Was ${CLASS_LABEL[r.class_before_gate as SignalClass] ?? r.class_before_gate}.` : ""}`}
                         className="ml-1 rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
                       >
                         capped
@@ -446,6 +470,10 @@ export default function SignalsPage() {
                     <td key={k} className="text-right tabular-nums text-slate-400">{r.sub[k] === null || r.sub[k] === undefined ? "–" : r.sub[k]!.toFixed(0)}</td>
                   ))}
                   <td className="text-right tabular-nums text-slate-400">{vnd(r.adv20_vnd)}</td>
+                  <td><TierBadge tier={r.liq_tier} median={r.median_value_vnd} days={r.days_to_exit} /></td>
+                  <td className="text-right tabular-nums text-slate-400" title="Score minus the assumed round-trip cost (brokerage, sell tax, sqrt impact). Display only: it never changes a class.">
+                    {r.net_score === null || r.net_score === undefined ? "–" : r.net_score.toFixed(1)}
+                  </td>
                   <td className="text-right tabular-nums text-slate-400">{r.days_in_signal ?? "–"}</td>
                   <td className="text-[10px]">
                     {(r.setups ?? []).map((s) => <span key={s} className="mr-1 text-cyan-700 dark:text-cyan-400">{SETUP_LABEL[s] ?? s}</span>)}
@@ -455,12 +483,14 @@ export default function SignalsPage() {
                   </td>
                 </tr>
               ))}
-              {pageRows.length === 0 ? <tr><td colSpan={13} className="py-4 text-center text-xs text-slate-500">Nothing matches these filters.</td></tr> : null}
+              {pageRows.length === 0 ? <tr><td colSpan={15} className="py-4 text-center text-xs text-slate-500">Nothing matches these filters.</td></tr> : null}
             </tbody>
           </table>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 p-2 text-[11px] text-slate-400">
-          <span>{filtered.length} of {rows.length} scored stocks · page {page + 1} of {pageCount}</span>
+          <span>
+            {filtered.length} of {rows.length} scored stocks{liquidOnly ? " · liquid only" : ""} · page {page + 1} of {pageCount}
+          </span>
           <div className="flex gap-1">
             <button type="button" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))} className="rounded border border-slate-700 px-2 py-0.5 disabled:opacity-40">Prev</button>
             <button type="button" disabled={page >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))} className="rounded border border-slate-700 px-2 py-0.5 disabled:opacity-40">Next</button>
@@ -480,6 +510,74 @@ export default function SignalsPage() {
 
       <SignalDrawer row={selected} method={method} onClose={() => setSelected(null)} />
     </Page>
+  );
+}
+
+function TierBadge({ tier, median, days }: { tier?: string | null; median?: number | null; days?: number | null }) {
+  if (!tier || tier === "NA") return <span className="text-[10px] text-slate-500">–</span>;
+  const exit = days === null || days === undefined
+    ? "no exit estimate"
+    : `${days.toFixed(1)} session(s) to exit 1 bn at 10% of the daily value`;
+  return (
+    <span
+      title={`${LIQ_TIER_LABEL[tier] ?? tier} · median traded value ${median === null || median === undefined ? "–" : vnd(median)} · ${exit}`}
+      className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${LIQ_TIER_BADGE[tier] ?? "border-slate-700 text-slate-300"}`}
+    >
+      {tier}
+    </span>
+  );
+}
+
+/** Market-wide liquidity: the tape the whole tab is read against (method 1.2.0 section 7). */
+function MarketLiquidity({ liq }: { liq?: LiquidityBlock }) {
+  if (!liq || !liq.market) return null;
+  const m = liq.market;
+  const tone = m.state === "ample" ? "emerald" : m.state === "thin" ? "rose" : "amber";
+  const tones: Record<string, string> = {
+    emerald: "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300",
+    amber: "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200",
+    rose: "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-300",
+  };
+  const gate = liq.gate;
+  return (
+    <section className="rounded-xl border border-slate-800 bg-slate-900 p-2.5 shadow-sm">
+      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+        <h2 className="text-sm font-bold text-slate-100">Market liquidity</h2>
+        <span className={`rounded-full border px-2 py-0.5 font-bold uppercase tracking-wider ${tones[tone]}`}>
+          {m.state}
+        </span>
+        {m.dry ? (
+          <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-300">
+            MARKET LIQUIDITY DRY
+          </span>
+        ) : null}
+        <span className="text-slate-400">
+          Traded value <b className="tabular-nums text-slate-200">{m.tv_bn === null ? "–" : `${m.tv_bn.toFixed(0)} bn`}</b>
+          {" "}vs the 20th percentile of {liq.market.p20_bn === null ? "–" : `${(m.p20_bn as number).toFixed(0)} bn`}
+          {" "}({(m.percentile ?? 0).toFixed(0)}th percentile, {m.state === "thin" ? "below" : "above"} the dry line).
+        </span>
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+        {LIQ_TIERS.map((t) => (
+          <span key={t} title={LIQ_TIER_LABEL[t]} className={`rounded border px-1.5 py-0.5 font-semibold ${LIQ_TIER_BADGE[t]}`}>
+            {t} <span className="tabular-nums">{liq.tiers[t] ?? 0}</span>
+          </span>
+        ))}
+        <span className="ml-2 text-slate-400">
+          Gate: bullish labels {gate.bullish_before} → <b className="text-slate-200">{gate.bullish_after}</b>
+          {" "}({gate.capped} capped
+          {Object.entries(gate.reasons ?? {}).length
+            ? `: ${Object.entries(gate.reasons).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}`
+            : ""})
+        </span>
+      </div>
+      <p className="mt-1 text-[10px] text-slate-500">
+        Tier = 20-session median traded value, same lines on HOSE, HNX and UPCOM. L4 caps a class at Bullish, L5 caps it at
+        Neutral. Market traded value is the summed HOSE tape, compared with its own trailing 250 sessions.
+        Position size ({(liq.assumptions?.position_vnd ?? 1e9) / 1e9} bn), participation
+        ({Math.round((liq.assumptions?.participation ?? 0.1) * 100)}%) and the impact coefficient are assumptions — verify.
+      </p>
+    </section>
   );
 }
 
