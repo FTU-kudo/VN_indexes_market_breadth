@@ -1,13 +1,15 @@
 // frontend/app/signals/page.tsx
 "use client";
-import { AlertTriangle, ArrowDownWideNarrow, Download, FlaskConical, Info, Search, ShieldCheck, TrendingUp, X } from "lucide-react";
+import { AlertTriangle, ArrowDownWideNarrow, Download, FlaskConical, History, Info, Search, ShieldCheck, TrendingUp, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import Sparkline from "@/components/Sparkline";
 import SignalDrawer from "@/components/signals/SignalDrawer";
 import SignalMethodology from "@/components/signals/SignalMethodology";
+import TrackRecord from "@/components/signals/TrackRecord";
 import { Loading, Page } from "@/components/Ui";
 import { useJSON } from "@/lib/data";
+import { readableHorizons, type TrackerOutcomes } from "@/lib/tracker";
 import {
   CLASS_BADGE, CLASS_DOT, CLASS_LABEL, CLASS_MEANING, LIQUIDITY_BANDS, LIQ_TIERS, LIQ_TIER_BADGE, LIQ_TIER_LABEL,
   LIQ_TIER_TOP, REGIME_LABEL, SETUP_LABEL, SEVERITY_BADGE, SignalChanges, LiquidityBlock, PickRow, SignalClass, SignalRow,
@@ -35,6 +37,8 @@ export default function SignalsPage() {
   const changes = useJSON<SignalChanges>("signals/changes.json");
   const history = useJSON<ScoreHistory>("signals/score_history.json");
   const validation = useJSON<SignalValidation>("signals/validation.json");
+  // The track record is written by backend/calculate_tracker.py after the snapshot; the tab renders without it.
+  const tracker = useJSON<TrackerOutcomes>("tracker/outcomes.json");
 
   const [tab, setTab] = useState<Tab>("opportunities");
   const [selected, setSelected] = useState<SignalRow | null>(null);
@@ -72,6 +76,7 @@ export default function SignalsPage() {
   const allRows = useMemo(() => snap.data?.rows ?? [], [snap.data]);
   const rows = useMemo(() => allRows.filter((r) => r.score !== null), [allRows]);
   const bySymbol = useMemo(() => new Map(allRows.map((r) => [r.symbol, r])), [allRows]);
+  const currentCloses = useMemo(() => new Map(allRows.map((r) => [r.symbol, r.close ?? null])), [allRows]);
   const method = snap.data?.method;
   const validated = validation.data?.status === "validated";
 
@@ -217,6 +222,14 @@ export default function SignalsPage() {
         </a>
         <Badge label="Coverage" value={`${coverage?.eligible ?? rows.length} of ${coverage?.total ?? rows.length} scored`} tone="slate" />
         <Badge label="Method" value={`v${method.version}`} tone="slate" />
+        <a
+          href="#track-record"
+          title="The audit trail of what this tab published: the entry price and index level frozen on the day, then the outcome at 5/20/60/250 sessions. Not the backtest."
+          className="inline-flex items-center gap-1 rounded-full border border-fuchsia-300 bg-fuchsia-50 px-2.5 py-1 font-bold text-fuchsia-700 transition hover:bg-fuchsia-100 dark:border-fuchsia-800/70 dark:bg-fuchsia-950/50 dark:text-fuchsia-300"
+        >
+          <History className="h-3.5 w-3.5" aria-hidden />
+          Track record {readableHorizons(tracker.data?.coverage?.opportunities, tracker.data?.min_sample ?? 30).length}/4
+        </a>
       </div>
 
       {/* Survivorship caveat, always visible */}
@@ -277,6 +290,9 @@ export default function SignalsPage() {
       </div>
 
       <MarketLiquidity liq={snap.data.liquidity ?? summary.data?.liquidity} />
+
+      {/* Track record: the audit trail of what this tab published (docs/TRACKER.md) */}
+      <TrackRecord outcomes={tracker.data} current={currentCloses} />
 
       {/* Opportunities | Risks */}
       <section className="rounded-xl border border-slate-800 bg-slate-900 shadow-sm">

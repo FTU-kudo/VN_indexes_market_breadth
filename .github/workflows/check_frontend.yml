@@ -4,7 +4,7 @@ name: Check frontend
 on:
   workflow_dispatch:
   push:
-    paths: ["frontend/**", "tools/**", "data/fundamentals/**", "data/valuation/**", "data/signals/**"]
+    paths: ["frontend/**", "tools/**", "data/fundamentals/**", "data/valuation/**", "data/signals/**", "data/tracker/**"]
 
 jobs:
   check:
@@ -34,6 +34,11 @@ jobs:
           npx tsc lib/chart-time.ts lib/chart-indicators.ts lib/ta.ts --outDir /tmp/chartout --target ES2020 --module commonjs --skipLibCheck --strict
           TZ=UTC node ../tools/test_chart_logic.mjs
           TZ=Asia/Ho_Chi_Minh node ../tools/test_chart_logic.mjs
+      - name: Test the track-record wording and the rules behind it
+        working-directory: frontend
+        run: |
+          npx tsc lib/tracker.ts --outDir /tmp/trackerout --target ES2020 --module commonjs --skipLibCheck --strict
+          node ../tools/test_tracker_logic.mjs
       - name: Test the indicator documentation, formulas and classifications
         working-directory: frontend
         run: |

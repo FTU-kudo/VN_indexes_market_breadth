@@ -289,6 +289,7 @@ def test_rebuild_measures_frozen_picks_against_stored_prices(data_dir):
     assert payload["as_of"] == as_of
     assert payload["coverage"]["opportunities"]["picks"] == 1
     assert payload["coverage"]["strong"]["picks"] == 1
+    assert payload["days"] == [as_of]      # the site card needs the journal dates to fetch picks/<day>.json
     picks = json.loads(CT.picks_path(as_of).read_text(encoding="utf-8"))["picks"]
     opp = [p for p in picks if p["list"] == "opportunities"][0]
     assert opp["horizons"]["1w"]["state"] == "ok"

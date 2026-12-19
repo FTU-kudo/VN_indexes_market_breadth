@@ -46,7 +46,7 @@ Verified from real browser captures of the three endpoints: JSON shapes (`{succe
 | `data/breadth/<GROUP>.json`, `index.json` | full daily breadth history for MARKET, HOSE, HNX, UPCOM and every index with constituents |
 | `data/signals/{snapshot,summary,changes,score_history}.json` | Signal Analysis: one row per stock per day (score, class, confidence, setups, warnings, drivers), the aggregate counts, the day's changes, 120 sessions of scores for the sparklines |
 | `data/signals/validation.json` | walk-forward check of those scores (IC by era, deciles, costs, warning outcomes) and the `validated` / `experimental` verdict shown on the page |
-| `data/tracker/journal/<as_of>.json`, `data/tracker/{picks,outcomes}.json` | track record: the lists as published (frozen entry price and benchmark level, write-once), the outcome of every pick at 5/20/60/250 sessions, and the aggregates. **Not on the site yet** (phase 4); see docs/TRACKER.md |
+| `data/tracker/journal/<as_of>.json`, `data/tracker/{picks,outcomes}.json` | track record: the lists as published (frozen entry price and benchmark level, write-once), the outcome of every pick at 5/20/60/250 sessions, and the aggregates. Read by the Track record card on the Signals tab; see docs/TRACKER.md |
 | `data/monitor/status.json`, `validation.json` | last data change, latest session, counts, failures, integrity results |
 
 ### Deliberate deviations from the brief
@@ -93,8 +93,9 @@ Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the 
   the snapshot it comes from is overwritten tomorrow and an adjustment can rewrite the price history. Every run then
   re-measures the older picks at 5/20/60/250 **VNINDEX sessions**: excess vs the index, net of costs, worst close in the
   window, with `pending` / `ok` / `no_bar` / `stale` counted separately and `insufficient` under 30 evaluated picks.
-  This is an audit trail of what was published, not the backtest above (different question, different numbers). A card
-  on the tab comes in phase 4; until then the files are the deliverable.
+  This is an audit trail of what was published, not the backtest above (different question, different numbers). The
+  Signals tab renders it as a **Track record** card (horizon switcher, one row per class, and the tracked stocks with
+  their entry price, live mark and per-horizon excess).
 - **Known biases**, repeated in the UI: survivorship (only symbols listed today exist), assumed filing dates, approximate
   share counts, adjusted price history, current sector membership. None of it is investment advice.
 - **Where to find it**: the Overview page carries a one-glance strip (class distribution bar, regime, validation badge,
