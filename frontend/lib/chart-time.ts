@@ -60,3 +60,40 @@ export function dateFromChartTime(t: ChartTime | null | undefined): string | nul
   const s = timeToDateStr(t);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
+
+/** Day-on-day change of one bar: absolute move and percentage, both already signed. */
+export type DayChange = { abs: number; pct: number };
+
+/**
+ * Change of one bar against the previous session's close.
+ *
+ * Returns null — not 0 — when the move cannot be computed: no previous bar (the first bar of a series), a missing
+ * close, or a previous close that is zero or negative (a dormant symbol whose last print is 0 would otherwise divide
+ * by zero and render "+Infinity%"). A null is displayed as an en dash, never as "0.00%".
+ */
+export function dayChange(close: number | null | undefined, prevClose: number | null | undefined): DayChange | null {
+  if (!Number.isFinite(close as number) || !Number.isFinite(prevClose as number)) return null;
+  const prev = prevClose as number;
+  const last = close as number;
+  if (prev <= 0) return null;
+  const abs = last - prev;
+  return { abs, pct: (abs / prev) * 100 };
+}
+
+/** "+2.30" / "-1.30" / "0.00" — a signed price move with a fixed number of decimals. */
+export function signedNumber(v: number | null | undefined, digits = 2): string {
+  if (!Number.isFinite(v as number)) return "–";
+  const x = v as number;
+  const sign = x > 0 ? "+" : x < 0 ? "-" : "";
+  return `${sign}${Math.abs(x).toFixed(digits)}`;
+}
+
+/**
+ * Percentage half of a day change: "+4.28%" / "-1.30%" / "0.00%", en dash when there is no previous close.
+ * The sign is taken from the percentage itself, so a move smaller than the rounding precision reads "0.00%".
+ */
+export function formatDayChange(change: DayChange | null | undefined, digits = 2): string {
+  if (!change || !Number.isFinite(change.pct)) return "–";
+  const sign = change.pct > 0 ? "+" : change.pct < 0 ? "-" : "";
+  return `${sign}${Math.abs(change.pct).toFixed(digits)}%`;
+}

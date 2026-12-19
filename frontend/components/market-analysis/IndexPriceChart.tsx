@@ -4,7 +4,7 @@ import type { IChartApi, ISeriesApi, LogicalRange, Time } from "lightweight-char
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fmt } from "@/lib/data";
 import type { OhlcvSeries } from "@/lib/market-analysis";
-import { dateFromChartTime, formatTradingDate } from "@/lib/chart-time";
+import { dateFromChartTime, dayChange, formatDayChange, formatTradingDate, signedNumber } from "@/lib/chart-time";
 import type { ChartTime } from "@/lib/chart-time";
 import {
   GROUP_LABELS,
@@ -213,6 +213,11 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
   const lastDate = data.dates.length ? data.dates[data.dates.length - 1] : null;
   const shownDate = hoverDate && dateIndex.has(hoverDate) ? hoverDate : hoverDate === null ? lastDate : null;
   const activeIdx = shownDate ? dateIndex.get(shownDate) : undefined;
+  // Day's move for the shown bar: close against the previous session's close. Null on the first bar (no previous
+  // close) and on a zero print, and rendered as "–" rather than as an invented 0.00%.
+  const shownChange = activeIdx !== undefined && activeIdx > 0
+    ? dayChange(data.c[activeIdx], data.c[activeIdx - 1])
+    : null;
   const shown = shownDate && activeIdx !== undefined
     ? { date: shownDate, o: data.o[activeIdx], h: data.h[activeIdx], l: data.l[activeIdx], c: data.c[activeIdx], v: data.v[activeIdx] }
     : null;
@@ -276,6 +281,15 @@ export default function IndexPriceChart({ data, symbol }: { data: OhlcvSeries; s
               C: <b className={`font-semibold ${shown.c >= shown.o ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>{fmt(shown.c)}</b>
             </span>
             <span className="text-slate-500">Vol: <b className="font-semibold text-slate-200">{shown.v.toLocaleString("en-US")}</b></span>
+            <span
+              className={`font-semibold ${
+                shownChange === null ? "text-slate-500" : shownChange.abs > 0
+                  ? "text-emerald-600 dark:text-emerald-400" : shownChange.abs < 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-300"}`}
+              data-testid="day-change"
+              title="Close versus the previous session's close"
+            >
+              {shownChange === null ? "Chg: –" : `Chg: ${signedNumber(shownChange.abs)} (${formatDayChange(shownChange)})`}
+            </span>
           </div>
 
           {activeDefs.length > 0 && (
