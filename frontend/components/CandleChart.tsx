@@ -4,8 +4,11 @@ import { createChart, ISeriesApi, Time } from "lightweight-charts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { chartOptions, Ser } from "./LineChart";
 import { useTheme } from "./ThemeProvider";
+import { DayChange, dayChange, formatDayChange, formatTradingDate, signedNumber } from "@/lib/chart-time";
 
 export type Candle = { time: string; open: number; high: number; low: number; close: number; volume: number };
+/** The bar shown in the readout: the one under the crosshair, or the last bar when the crosshair is away. */
+type Shown = { date: string; open: number; high: number; low: number; close: number; volume: number; change: DayChange | null };
 
 function formatTime(t: Time): string {
   if (typeof t === "string") return t;
@@ -13,11 +16,46 @@ function formatTime(t: Time): string {
   return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
 }
 
+const compactVolume = (v: number) =>
+  new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 }).format(v);
+
+/**
+ * Open/high/low/close, the day's move and the volume for the bar under the crosshair (or the latest bar).
+ *
+ * The move is measured against the previous session's close, which is what "how much did it move that day" means;
+ * it is shown as the signed price move and the percentage, coloured by direction. When there is no previous close
+ * (the first bar of the series, or a zero print) the percentage reads "–" instead of an invented 0.00%.
+ */
+function BarReadout({ shown, hovering }: { shown: Shown | null; hovering: boolean }) {
+  if (!shown) return null;
+  const chg = shown.change;
+  const tone = chg === null ? "text-slate-400" : chg.abs > 0
+    ? "text-emerald-600 dark:text-emerald-400"
+    : chg.abs < 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400";
+  return (
+    <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs tabular-nums text-slate-300" data-testid="candle-readout">
+      <span className="rounded bg-slate-800/70 px-1.5 py-0.5 text-[11px] font-semibold text-slate-100" title={hovering ? "Bar under the crosshair" : "Latest bar"}>
+        {hovering && shown.date ? formatTradingDate(shown.date) : "Latest"}
+      </span>
+      {([["O", shown.open], ["H", shown.high], ["L", shown.low]] as [string, number][]).map(([k, v]) => (
+        <span key={k} className="text-slate-500">{k}: <b className="font-semibold text-slate-200">{v.toFixed(2)}</b></span>
+      ))}
+      <span className="text-slate-500">
+        C: <b className={`font-semibold ${shown.close >= shown.open ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>{shown.close.toFixed(2)}</b>
+      </span>
+      <span className={`font-semibold ${tone}`} title="Close versus the previous session's close">
+        {chg === null ? "–" : `${signedNumber(chg.abs)} (${formatDayChange(chg)})`}
+      </span>
+      <span className="text-slate-500">Vol: <b className="font-semibold text-slate-200">{compactVolume(shown.volume)}</b></span>
+    </div>
+  );
+}
+
 export default function CandleChart({ candles, overlays, height = 420 }: { candles: Candle[]; overlays: Ser[]; height?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const overlayRefs = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const [hidden, setHidden] = useState<Record<string, boolean>>({});
-  const [hover, setHover] = useState<{ date: string; vals: Record<string, number | null> } | null>(null);
+  const [hover, setHover] = useState<{ date: string; vals: Record<string, number | null>; bar: Shown | null } | null>(null);
   const { theme } = useTheme();
 
   const latest = useMemo(() => {
@@ -33,6 +71,15 @@ export default function CandleChart({ candles, overlays, height = 420 }: { candl
     const date = candles.length ? candles[candles.length - 1].time : "";
     return { date, vals };
   }, [candles, overlays]);
+
+  // The last bar, used by the readout when the crosshair is off the data (and as the change baseline).
+  const lastBar = useMemo<Shown | null>(() => {
+    if (!candles.length) return null;
+    const c = candles[candles.length - 1];
+    const prev = candles.length > 1 ? candles[candles.length - 2].close : null;
+    return { date: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume,
+             change: dayChange(c.close, prev) };
+  }, [candles]);
 
   useEffect(() => {
     if (!ref.current) return;
@@ -52,6 +99,10 @@ export default function CandleChart({ candles, overlays, height = 420 }: { candl
     overlayRefs.current = map;
     chart.timeScale().fitContent();
 
+    // Date -> index, so the bar under the crosshair can be compared with the session before it.
+    const indexByDate = new Map<string, number>();
+    candles.forEach((c, i) => indexByDate.set(c.time, i));
+
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || !param.seriesData.size) {
         setHover(null);
@@ -62,7 +113,23 @@ export default function CandleChart({ candles, overlays, height = 420 }: { candl
         const d = param.seriesData.get(api);
         vals[name] = d && "value" in d && typeof d.value === "number" ? d.value : null;
       });
-      setHover({ date: formatTime(param.time), vals });
+      // OHLC + the day's move for the hovered bar. The candle series is the source of truth; the stored
+      // candle is the fallback, and the previous close comes from the bar before it (never from "today").
+      const date = formatTime(param.time);
+      const idx = indexByDate.get(date);
+      const cd = param.seriesData.get(cs) as { open?: number; high?: number; low?: number; close?: number } | undefined;
+      const vd = param.seriesData.get(vol) as { value?: number } | undefined;
+      let bar: Shown | null = null;
+      if (cd && [cd.open, cd.high, cd.low, cd.close].every((x) => typeof x === "number")) {
+        bar = { date, open: cd.open as number, high: cd.high as number, low: cd.low as number, close: cd.close as number,
+                volume: typeof vd?.value === "number" ? vd.value : idx !== undefined ? candles[idx].volume : 0,
+                change: dayChange(cd.close, idx !== undefined && idx > 0 ? candles[idx - 1].close : null) };
+      } else if (idx !== undefined) {
+        const c = candles[idx];
+        bar = { date, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume,
+                change: dayChange(c.close, idx > 0 ? candles[idx - 1].close : null) };
+      }
+      setHover({ date, vals, bar });
     });
 
     return () => { overlayRefs.current.clear(); setHover(null); chart.remove(); };
@@ -115,6 +182,7 @@ export default function CandleChart({ candles, overlays, height = 420 }: { candl
           );
         })}
       </div>
+      <BarReadout shown={hover?.bar ?? lastBar} hovering={!!hover} />
       <div ref={ref} style={{ height }} />
     </div>
   );

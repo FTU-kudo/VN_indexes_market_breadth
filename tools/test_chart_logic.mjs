@@ -18,7 +18,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = process.env.CHART_LIB_OUT ?? "/tmp/chartout";
 const require = createRequire(import.meta.url);
-const { timeToDateStr, formatTradingDate, dateFromChartTime } = require(path.join(OUT, "chart-time.js"));
+const { timeToDateStr, formatTradingDate, dateFromChartTime, dayChange, formatDayChange, signedNumber } =
+  require(path.join(OUT, "chart-time.js"));
 const {
   INDICATOR_DEFS, buildPartLookup, computeChartIndicators, defaultActiveIndicators,
   formatIndicatorValue, valueOn, partId,
@@ -114,6 +115,52 @@ ok(new Set(vn.dates).size === vn.dates.length, "no duplicate trading dates");
 ok(dateFromChartTime(null) === null && dateFromChartTime(undefined) === null, "off-chart crosshair -> null (component then shows the last bar)");
 ok(dateFromChartTime("2026-10-30") === "2026-10-30", "crosshair time -> trading date");
 ok(typeof timeToDateStr("not-a-date") === "string", "garbage time never throws");
+
+// ------------------------------------------------- 1f. the day's move (crosshair readout)
+// "How much did it move that day" = close against the PREVIOUS session's close. Down is negative, flat is 0,
+// and a missing/zero previous close is null (never 0%, never Infinity).
+const up = dayChange(110, 100);
+ok(up !== null && near(up.abs, 10) && near(up.pct, 10), "a 100 -> 110 session is +10 (+10%)");
+const down = dayChange(90, 100);
+ok(down !== null && near(down.abs, -10) && near(down.pct, -10), "a 100 -> 90 session is -10 (-10%)");
+const flat = dayChange(100, 100);
+ok(flat !== null && flat.abs === 0 && flat.pct === 0, "an unchanged session is exactly 0, not null");
+ok(dayChange(100, null) === null, "no previous bar -> null");
+ok(dayChange(100, undefined) === null, "missing previous close -> null");
+ok(dayChange(null, 100) === null, "missing close -> null");
+ok(dayChange(Number.NaN, 100) === null && dayChange(100, Number.NaN) === null, "NaN never leaks into the readout");
+ok(dayChange(100, 0) === null, "a zero previous print -> null (no divide by zero)");
+ok(dayChange(100, -5) === null, "a negative previous close -> null");
+
+// 1f2. formatting: always signed, always two decimals, ASCII minus, en dash when unknown
+ok(signedNumber(2.3) === "+2.30", `signedNumber up (got ${signedNumber(2.3)})`);
+ok(signedNumber(-1.3) === "-1.30", `signedNumber down (got ${signedNumber(-1.3)})`);
+ok(signedNumber(0) === "0.00", "signedNumber flat has no sign");
+ok(signedNumber(null) === "–", "signedNumber of nothing is the en dash");
+ok(formatDayChange(up) === "+10.00%", `pct up (got ${formatDayChange(up)})`);
+ok(formatDayChange(down) === "-10.00%", `pct down (got ${formatDayChange(down)})`);
+ok(formatDayChange(flat) === "0.00%", `pct flat (got ${formatDayChange(flat)})`);
+ok(formatDayChange(null) === "–", "pct of nothing is the en dash, not 0.00%");
+ok(formatDayChange(dayChange(100.001, 100)) === "+0.00%", "a sub-precision move never prints a sign with a zero");
+ok(!/[^\x20-\x7E]/.test(formatDayChange(down) + signedNumber(-1)), "the readout stays ASCII apart from the en dash");
+
+// 1f3. real data: the bar the owner asked about. NTP on 2026-12-10 closes at 56.10 after 53.80 the session before.
+const ntp = readJSON("data/prices/stocks/NTP/2026.json");
+const ntpIdx = ntp.d.indexOf("2026-12-10");
+ok(ntpIdx > 0, "NTP has a 2026-12-10 bar with a session before it");
+const ntpChange = dayChange(ntp.c[ntpIdx], ntp.c[ntpIdx - 1]);
+ok(ntpChange !== null && near(ntpChange.abs, 2.3), `NTP 10 Dec '26 move is +2.30 (got ${ntpChange && ntpChange.abs})`);
+ok(ntpChange !== null && near(Number(formatDayChange(ntpChange).replace("%", "")), 4.28),
+   `NTP 10 Dec '26 is +4.28% (got ${ntpChange && formatDayChange(ntpChange)})`);
+ok(ntp.d[ntpIdx - 1] === "2026-12-09", "the baseline is the previous trading session, not the previous calendar day");
+// and every bar of the file with a predecessor gets a finite change
+let checkedBars = 0;
+for (let i = 1; i < ntp.d.length; i++) {
+  const c = dayChange(ntp.c[i], ntp.c[i - 1]);
+  ok(c !== null && Number.isFinite(c.pct), `NTP ${ntp.d[i]} has a finite day change`);
+  checkedBars++;
+}
+ok(checkedBars > 200, `checked ${checkedBars} NTP bars`);
 
 // ======================================== 2. crosshair readout, date keyed
 const ind = computeChartIndicators(vn);
