@@ -6,8 +6,9 @@ No database: **the repository is the data store**; GitHub Actions is the schedul
 ```
 backend/   yuanta_api.py  collect_data.py  calculate_indicators.py  calculate_breadth.py  validate_data.py  indicators.py  store.py  config.py
            signals.py  calculate_signals.py  signals_backtest.py      (Signal Analysis tab, see docs/SIGNALS.md)
+           tracker.py  calculate_tracker.py                           (track record of the published picks, docs/TRACKER.md)
            api_surface.py  probe.py                                 (endpoint discovery / connectivity, see docs/YUANTA_API_AUDIT.md)
-tests/     139 pytest tests (API parsing, timestamps, indicators incl. no-look-ahead, breadth, incremental sync)
+tests/     247 pytest tests (API parsing, timestamps, indicators incl. no-look-ahead, breadth, incremental sync)
 data/      written by the workflows (see "Data layout")
 frontend/  Next.js 14 + TypeScript + Tailwind + lightweight-charts
 .github/workflows/  daily_update.yml  fundamentals.yml  signals_backtest.yml  manual_backfill.yml  check_frontend.yml
@@ -45,6 +46,7 @@ Verified from real browser captures of the three endpoints: JSON shapes (`{succe
 | `data/breadth/<GROUP>.json`, `index.json` | full daily breadth history for MARKET, HOSE, HNX, UPCOM and every index with constituents |
 | `data/signals/{snapshot,summary,changes,score_history}.json` | Signal Analysis: one row per stock per day (score, class, confidence, setups, warnings, drivers), the aggregate counts, the day's changes, 120 sessions of scores for the sparklines |
 | `data/signals/validation.json` | walk-forward check of those scores (IC by era, deciles, costs, warning outcomes) and the `validated` / `experimental` verdict shown on the page |
+| `data/tracker/journal/<as_of>.json`, `data/tracker/{picks,outcomes}.json` | track record: the lists as published (frozen entry price and benchmark level, write-once), the outcome of every pick at 5/20/60/250 sessions, and the aggregates. **Not on the site yet** (phase 4); see docs/TRACKER.md |
 | `data/monitor/status.json`, `validation.json` | last data change, latest session, counts, failures, integrity results |
 
 ### Deliberate deviations from the brief
@@ -86,6 +88,13 @@ Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the 
   tax), warning outcomes, all split 2010–2019 / 2020–today. The page shows **"Experimental – not validated"** unless
   post-2020 mean IC > 0, |t| > 2 and the net spread is positive. Weights were frozen before that evaluation; the bar was
   not moved afterwards.
+- **Track record** `python -m backend.calculate_tracker` freezes the lists the signals step just published (entry price,
+  benchmark level, tier, gate reason, cost, warning codes) into `data/tracker/journal/<as_of>.json` — write-once, because
+  the snapshot it comes from is overwritten tomorrow and an adjustment can rewrite the price history. Every run then
+  re-measures the older picks at 5/20/60/250 **VNINDEX sessions**: excess vs the index, net of costs, worst close in the
+  window, with `pending` / `ok` / `no_bar` / `stale` counted separately and `insufficient` under 30 evaluated picks.
+  This is an audit trail of what was published, not the backtest above (different question, different numbers). A card
+  on the tab comes in phase 4; until then the files are the deliverable.
 - **Known biases**, repeated in the UI: survivorship (only symbols listed today exist), assumed filing dates, approximate
   share counts, adjusted price history, current sector membership. None of it is investment advice.
 - **Where to find it**: the Overview page carries a one-glance strip (class distribution bar, regime, validation badge,
@@ -167,7 +176,7 @@ every period key the API returns.
 - Financial statements: Actions → *Fundamentals update* (`full=true` for the 2010→now walk, `offset=N` to run it
   in slices, `symbols=BSR,VCB` for a spot check, `rebuild_only=true` to re-derive P/E inputs from stored statements
   without a single download).
-- Pipeline order: universe → incremental OHLCV → indicators → breadth → valuation → **signals** (fail-soft) → validate → commit. Validation failures (VNINDEX missing/stale > 14 days, > 5% of series with errors, missing derived files) block the commit step.
+- Pipeline order: universe → incremental OHLCV → indicators → breadth → valuation → **signals** (fail-soft) → **track record** (fail-soft) → validate → commit. Validation failures (VNINDEX missing/stale > 14 days, > 5% of series with errors, missing derived files) block the commit step.
 - Partial collection failures do not discard successful symbols; the job still ends red if the benchmark failed or > 20% of requests failed.
 - Runs are serialised by a `concurrency` group; reruns are idempotent (files are rewritten only when bytes change, writes are atomic).
 - *Signals backtest* runs weekly (Saturday 10:00 Vietnam) or on demand: `python -m backend.signals_backtest --start 2015-01-01`. It rewrites `data/signals/validation.json`, which is what the validation badge on the Signal Analysis tab reads. A failing signals step never blocks the price data: the tab keeps the previous snapshot.
