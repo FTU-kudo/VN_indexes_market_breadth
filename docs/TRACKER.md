@@ -1,0 +1,175 @@
+# Track record — does the signal actually work?
+
+**Decision: build it here, not as a second project.** The tracker is one more computed file in `data/`, written by the
+same daily job that writes the snapshot, and read by one card on the site. A separate application would be a second
+writer of the same facts and would drift from them.
+
+This note is the design, written before the code. Nothing below is implemented yet; §12 lists what the owner still
+has to decide.
+
+---
+
+## 1. Why not a separate project
+
+| Reason | What goes wrong if the tracker lives elsewhere |
+|---|---|
+| The picks only exist here | The Opportunities/Risks lists are produced by `backend/calculate_signals.py` from 1,560 sessions of prices, filings and the method block. A second project would re-implement that pipeline or scrape JSON that has already been overwritten. |
+| Attribution needs the snapshot fields | `liq_tier`, `gate_reason`, `class_before_gate`, `net_score` and `method_version` are only in `data/signals/snapshot.json`, and that file is **replaced** every day. Anything not frozen into the journal at publication time is gone by tomorrow. |
+| The entry price must be frozen at publication | Stored `close` is split/dividend-adjusted and `backend/collect_data.py` re-downloads the whole history when an adjustment is detected, so a corporate action **rewrites past closes**. A track record recomputed a year later from re-downloaded prices would not match the number the reader saw on the day. The journal has to capture it when it is published. |
+| No new infrastructure | This site is static JSON in git, committed by the workflow (`git add -A data`). A tracker is one more folder under `data/`; a separate app needs a database, a scheduler and a deploy for the same 5 MB a year. |
+| One history | Signal results must be compared across method versions. That comparison is a `group by method_version` over one journal, not a join across two systems. |
+
+A second project **does** make sense later, as a **read-only consumer**: notebooks, SQL, screening research, portfolio
+accounting with real cash flows. It should read `data/tracker/*.json` from this repository and never write it.
+
+## 2. A tracker is not the backtest we already have
+
+`backend/signals_backtest.py` → `data/signals/validation.json` answers *“would this rule have ranked stocks well
+between 2010 and today?”*. It re-simulates history on every run, on weekly rebalance dates, and it is a research tool.
+
+The tracker answers a different question: *“what did the tab actually publish, and what happened next?”* It is an
+audit trail. It only ever grows, it is never recomputed, and it is the only thing that can honestly say “method 1.2.0
+improved the 60-session hit rate of the published list”.
+
+Both are needed. Neither replaces the other, and the numbers will not match — the backtest rebalances weekly on the
+whole universe, the tracker follows the 25 names a reader could have acted on.
+
+## 3. What gets recorded
+
+Four lists, every session, because the interesting comparison is *between* them:
+
+| list | content | the question it answers |
+|---|---|---|
+| `opportunities` | the 25 published opportunities | did the thing the reader saw work? |
+| `strong` | the `strong_bullish` class (6 names on 2026-12-18) | is the top of the ranking better than the rest? |
+| `shadow` | names the liquidity gate capped, top 25 by score | **did the 1.2.0 gate help or hurt?** Without this list the gate can only be judged on opinion. |
+| `risks` | the 25 published risks | do bearish/avoid names actually underperform? If they don't, the signal is inverted and we need to know. |
+
+`data/tracker/journal/2026-12-18.json`, one file per session, written once and never rewritten:
+
+```json
+{"as_of":"2026-12-18","method_version":"1.2.0","benchmark":"VNINDEX","bench_close":1643.33,
+ "recorded":"published",
+ "lists":{
+  "opportunities":[{"symbol":"ABB","signal":"strong_bullish","score":79.77,"liq_tier":"L2",
+                    "median_value_vnd":10003215067,"gate_reason":null,"class_before_gate":"strong_bullish",
+                    "net_score":75.28,"entry_close":15.0}],
+  "strong":[],"shadow":[],"risks":[]}}
+```
+
+`entry_close` is the close printed in the row on that date, frozen. `bench_close` is VNINDEX on the same date, so
+excess return needs no second lookup and no assumption about which calendar to use.
+
+## 4. How an outcome is measured
+
+- **Horizon = trading sessions on the VNINDEX calendar**, not calendar days: 5 (`1w`), 20 (`1m`), 60 (`3m`), 250
+  (`1y`). A holiday week must not shorten a “1 week” window.
+- **Return** = `close(on t+h) / entry_close − 1`; **excess** = return − benchmark return over the same two dates. The
+  benchmark leg is what stops a market-wide rally being credited to the signal.
+- **States, never silent drops:** `pending` (fewer than h sessions have elapsed), `ok`, `no_bar` (the symbol stopped
+  printing before t+h — delisted, suspended, or removed from the feed) and `stale` (the close at t+h is unchanged from
+  a week earlier, i.e. a non-trade). `no_bar` is **reported, not excluded**: dropping it is the survivorship bias this
+  repository already carries and must not compound.
+- **Basis drift:** if the stored price series later disagrees with the frozen `entry_close` (an adjustment rewrote the
+  past), the outcome file records both and flags `basis_drift: true` so a return is never quietly restated.
+- **Costs:** net of the same round-trip assumption the site already prints (`SIGNAL_COST_*` plus the 1.2.0 sqrt
+  impact), because a 60-session hold of a 3 bn VND name does not cost the same as a 100 bn one.
+- **Max adverse move:** the worst close inside the window (`S.forward_max_drawdown`), because a −30% path that ends at
+  +5% is not the same experience as a straight line up.
+
+## 5. Files, and where it runs
+
+```
+data/tracker/journal/<as_of>.json     append-only, one per session, ~4 KB  (frozen facts)
+data/tracker/outcomes.json            rebuilt every run from journal + prices (~0.5 MB after a year)
+```
+
+- `backend/tracker.py` — pure: builds the journal payload from `(snapshot rows, summary lists, date)` and the outcome
+  table from `(journal entries, price panels, benchmark)`. No I/O, no vendor names, no look-ahead: an outcome at t+h
+  reads bars up to t+h only, and a test truncates the history to prove it.
+- `backend/calculate_tracker.py` — I/O: appends today's journal entry (skipped if it already exists: the journal is
+  immutable), rebuilds `outcomes.json` through `store.write_if_changed`, then prints the aggregate line for the log.
+- `daily_update.yml`: one step after the signals step, `continue-on-error: true` like signals, so a tracker failure
+  never blocks the data run. It is committed by the existing `git add -A data`.
+- No `as_of`-less timestamps, no NaN in JSON, `null` for “not measurable” — the same rules as every other file here.
+
+## 6. Aggregation, and the rules that keep it honest
+
+`outcomes.json` carries, per `(list, class, liq_tier, horizon, method_version, recorded)`:
+`n`, `n_ok`, `n_no_bar`, hit rate (share of excess > 0), mean and median excess, mean return, mean max adverse move,
+and a Newey-West t-statistic on the mean excess for the overlapping windows.
+
+Non-negotiables, encoded in the file rather than in a footnote:
+
+1. **A minimum sample before a number is shown.** Under `n_ok = 30` the entry reads `insufficient` and the UI shows
+   “not enough data yet”, exactly like the `Experimental – not validated` badge. A 71% hit rate on 14 picks is noise.
+2. **`published` and `reconstructed` are never pooled.** See §7. Mixing them is how a track record lies.
+3. **Every cell reports `n` next to it.** No bare percentages.
+4. **No best-cell reporting.** The UI shows every class × horizon, not the one that looks good.
+5. **The method version is a column.** A change to the engine starts a new row; it never edits the old one.
+
+## 7. Backfill, so month one is not empty
+
+The journal can be filled backwards without inventing anything: `python -m backend.calculate_signals --date 2025-12-01`
+already re-runs the engine as of a past session using only data known then (that is how the backtest works). Running it
+across past sessions and writing the same journal payload with `"recorded": "reconstructed"` gives 6–12 months of
+evidence on day one.
+
+What that backfill **is**: what the current method would have published on each of those dates.
+What it **is not**: what the site actually published. It is a backtest in the shape of a track record, so it carries
+`recorded: "reconstructed"`, is reported in its own rows, and is never summed with the live entries. The first live
+entry is the day the step ships.
+
+## 8. What the owner sees
+
+One card, next to the existing validation card on the Signals tab (no restyle, same components):
+
+- **“Track record — published picks”** with a horizon switcher (`1w` `1m` `3m` `1y`), a row per class and one for the
+  shadow list, each showing hit rate, mean excess and `n`.
+- A coverage line: *“first pick 2026-12-22 · 34 sessions · 850 picks · 1m: 340 evaluated”* so nobody mistakes an empty
+  column for a good one.
+- A per-pick drawer: entry date, entry price, current price, return, excess, worst drawdown, and the warning/liquidity
+  facts recorded at entry.
+
+## 9. When each column becomes readable
+
+At ~75 picks a day and 250 sessions a year:
+
+| horizon | meaningful after | why |
+|---|---|---|
+| 5 sessions | ~6 weeks | needs ~30 evaluated picks, i.e. about two non-overlapping weeks |
+| 20 sessions | ~4 months | 30 evaluated picks × 20 sessions |
+| 60 sessions | ~9 months | overlapping windows, so the effective n is smaller than it looks |
+| 250 sessions | ~1.5 years | one year of picks, one year of waiting |
+
+The reconstructed backfill (§7) is the only way to say something useful before then — and it must stay labelled.
+
+## 10. Build plan
+
+| phase | content | deliverable |
+|---|---|---|
+| 1 | `backend/tracker.py` + `backend/calculate_tracker.py`, journal for `opportunities` and `strong`, outcome table, tests | `data/tracker/*.json`, workflow step |
+| 2 | `shadow` and `risks` lists (the gate comparison and the inverted-signal check) | same files, three more rows |
+| 3 | backfill command, labelled `reconstructed` | a year of evidence |
+| 4 | the card on the Signals tab + per-pick drawer | visible answer |
+| 5 | splits by tier, regime and entity type; calibration curve | research view |
+
+Phase 1 is small: one pure module, one I/O module, one workflow line, and tests for the four things that break —
+horizon alignment on the trading calendar, the frozen entry price, `no_bar` handling, and no-look-ahead at t+h.
+
+## 11. What this deliberately does not do
+
+- **No portfolio simulation.** No cash, no position sizing, no compounding. That is a different (and much easier to
+  fool yourself with) artefact; `net_score` and `days_to_exit` already carry the per-name cost view.
+- **No “the signal is validated” claim.** The tracker reports; §9 of `docs/SIGNALS.md` keeps its own bar for the badge,
+  and passing the tracker's thresholds is necessary but not sufficient.
+- **No retroactive editing.** A wrong entry is corrected by a new `erratum` entry that points at the original, never by
+  rewriting the journal.
+
+## 12. Open questions for the owner
+
+1. **Headline list.** Should the card lead with the 25 published opportunities (what a reader acted on) or the
+   `strong_bullish` class (what the ranking claims is best)? Both are recorded either way.
+2. **Backfill.** Do you want the reconstructed year (§7) on the card, clearly separated, or live-only from day one?
+3. **Horizons.** 5 / 20 / 60 / 250 sessions (= 1w / 1m / 3m / 1y) as above, or do you want a 10-session “two weeks”
+   column too?
