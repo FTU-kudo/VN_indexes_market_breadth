@@ -4,8 +4,9 @@
 same daily job that writes the snapshot, and read by one card on the site. A separate application would be a second
 writer of the same facts and would drift from them.
 
-This note is the design, written before the code. Nothing below is implemented yet; §12 lists what the owner still
-has to decide.
+This note was written before the code. **Phase 1 is now implemented** (`backend/tracker.py`, `backend/calculate_tracker.py`,
+the journal/outcome files and the nightly step); §13 records the owner's decisions and exactly what shipped. Phases 2–5
+are still design only.
 
 ---
 
@@ -36,7 +37,7 @@ whole universe, the tracker follows the 25 names a reader could have acted on.
 
 ## 3. What gets recorded
 
-Four lists, every session, because the interesting comparison is *between* them:
+Four lists, every session, because the interesting comparison is *between* them (phase 1 records the first two):
 
 | list | content | the question it answers |
 |---|---|---|
@@ -48,13 +49,14 @@ Four lists, every session, because the interesting comparison is *between* them:
 `data/tracker/journal/2026-12-18.json`, one file per session, written once and never rewritten:
 
 ```json
-{"as_of":"2026-12-18","method_version":"1.2.0","benchmark":"VNINDEX","bench_close":1643.33,
- "recorded":"published",
+{"as_of":"2026-12-18","method_version":"1.2.0","benchmark":"VNINDEX","bench_close":1643.33,"recorded":"published",
+ "horizons":{"1w":5,"1m":20,"3m":60,"1y":250},
  "lists":{
-  "opportunities":[{"symbol":"ABB","signal":"strong_bullish","score":79.77,"liq_tier":"L2",
-                    "median_value_vnd":10003215067,"gate_reason":null,"class_before_gate":"strong_bullish",
-                    "net_score":75.28,"entry_close":15.0}],
-  "strong":[],"shadow":[],"risks":[]}}
+  "opportunities":[{"symbol":"ABB","signal":"strong_bullish","score":79.77,"net_score":75.28,"confidence":94.0,
+                    "rank":null,"liq_tier":"L2","median_value_vnd":10003215067,"days_to_exit":1.0,
+                    "adv20_vnd":13583742976,"cost_bps":44.9,"gate_reason":null,
+                    "class_before_gate":"strong_bullish","warnings":["VOL_SPIKE","DATA_GAP"],"entry_close":15.0}],
+  "strong":["…"]}}
 ```
 
 `entry_close` is the close printed in the row on that date, frozen. `bench_close` is VNINDEX on the same date, so
@@ -70,34 +72,45 @@ excess return needs no second lookup and no assumption about which calendar to u
   printing before t+h — delisted, suspended, or removed from the feed) and `stale` (the close at t+h is unchanged from
   a week earlier, i.e. a non-trade). `no_bar` is **reported, not excluded**: dropping it is the survivorship bias this
   repository already carries and must not compound.
-- **Basis drift:** if the stored price series later disagrees with the frozen `entry_close` (an adjustment rewrote the
-  past), the outcome file records both and flags `basis_drift: true` so a return is never quietly restated.
-- **Costs:** net of the same round-trip assumption the site already prints (`SIGNAL_COST_*` plus the 1.2.0 sqrt
-  impact), because a 60-session hold of a 3 bn VND name does not cost the same as a 100 bn one.
-- **Max adverse move:** the worst close inside the window (`S.forward_max_drawdown`), because a −30% path that ends at
-  +5% is not the same experience as a straight line up.
+- **Basis drift:** if the stored price series later disagrees with the frozen `entry_close` by more than 0.5 % (an
+  adjustment rewrote the past), the pick records both prices and flags `basis_drift: true`. The return is then measured
+  on the **current** series — frozen entry against the rewritten exit would mix two bases — so it stays self-consistent
+  and the flag says the printed entry price is no longer what the series contains.
+- **Costs:** net of the round-trip cost frozen at publication (`cost_bps` in the snapshot row: `SIGNAL_COST_*` plus the
+  1.2.0 sqrt-impact estimate), because a 60-session hold of a 3 bn VND name does not cost the same as a 100 bn one.
+- **Max adverse move:** the worst close between the entry session and t+h (entry bar excluded), because a −30 % path
+  that ends at +5 % is not the same experience as a straight line up.
 
 ## 5. Files, and where it runs
 
 ```
-data/tracker/journal/<as_of>.json     append-only, one per session, ~4 KB  (frozen facts)
-data/tracker/outcomes.json            rebuilt every run from journal + prices (~0.5 MB after a year)
+data/tracker/journal/<as_of>.json     append-only, one per session, ~10 KB  (frozen facts; never rewritten)
+data/tracker/picks/<as_of>.json       the outcome of that day's picks at 5/20/60/250 sessions (rewritten as they fill)
+data/tracker/outcomes.json            aggregates per list/class/tier/horizon/version/recorded + coverage (~25 KB)
 ```
+
+`picks/` exists because the measurement is not a fact: a pick moves `pending → ok` once its window fills, so those files
+are rewritten (write-if-changed, so only the files that actually changed are touched). Keeping them out of
+`outcomes.json` is what stops one file from growing past the 4 MB site budget: a year of live picks is ~5 MB, spread
+over 250 small files that the per-pick drawer reads one at a time.
 
 - `backend/tracker.py` — pure: builds the journal payload from `(snapshot rows, summary lists, date)` and the outcome
   table from `(journal entries, price panels, benchmark)`. No I/O, no vendor names, no look-ahead: an outcome at t+h
   reads bars up to t+h only, and a test truncates the history to prove it.
-- `backend/calculate_tracker.py` — I/O: appends today's journal entry (skipped if it already exists: the journal is
-  immutable), rebuilds `outcomes.json` through `store.write_if_changed`, then prints the aggregate line for the log.
+- `backend/calculate_tracker.py` — I/O: writes today's journal entry (and refuses to rewrite one that exists, logging
+  `exists (differs, kept)` if the payload would differ), rebuilds `picks/` and `outcomes.json` through
+  `store.write_if_changed`, then prints the aggregate line for the log. `--no-journal` only re-measures.
 - `daily_update.yml`: one step after the signals step, `continue-on-error: true` like signals, so a tracker failure
   never blocks the data run. It is committed by the existing `git add -A data`.
 - No `as_of`-less timestamps, no NaN in JSON, `null` for “not measurable” — the same rules as every other file here.
 
 ## 6. Aggregation, and the rules that keep it honest
 
-`outcomes.json` carries, per `(list, class, liq_tier, horizon, method_version, recorded)`:
-`n`, `n_ok`, `n_no_bar`, hit rate (share of excess > 0), mean and median excess, mean return, mean max adverse move,
-and a Newey-West t-statistic on the mean excess for the overlapping windows.
+`outcomes.json` carries, per `(list, class, liq_tier, horizon, method_version, recorded)`: `n`, `n_ok`, `n_pending`,
+`n_no_bar`, `n_stale`, `n_no_calendar`, `n_basis_drift`, the `sample` verdict, hit rate (share of excess > 0), mean and
+median excess, mean return (gross and net), mean max adverse move, and a Newey-West t-statistic on the mean excess for
+the overlapping windows (lag = h−1, capped at half the sample). Rows exist for every combination present, plus one per
+class across tiers and one total per list — the card in phase 4 reads the class rows and the total.
 
 Non-negotiables, encoded in the file rather than in a footnote:
 
@@ -148,7 +161,7 @@ The reconstructed backfill (§7) is the only way to say something useful before 
 
 | phase | content | deliverable |
 |---|---|---|
-| 1 | `backend/tracker.py` + `backend/calculate_tracker.py`, journal for `opportunities` and `strong`, outcome table, tests | `data/tracker/*.json`, workflow step |
+| 1 **(shipped)** | `backend/tracker.py` + `backend/calculate_tracker.py`, journal for `opportunities` and `strong`, outcome table, tests | `data/tracker/*.json`, workflow step |
 | 2 | `shadow` and `risks` lists (the gate comparison and the inverted-signal check) | same files, three more rows |
 | 3 | backfill command, labelled `reconstructed` | a year of evidence |
 | 4 | the card on the Signals tab + per-pick drawer | visible answer |
@@ -166,10 +179,27 @@ horizon alignment on the trading calendar, the frozen entry price, `no_bar` hand
 - **No retroactive editing.** A wrong entry is corrected by a new `erratum` entry that points at the original, never by
   rewriting the journal.
 
-## 12. Open questions for the owner
+## 12. Decisions taken by the owner (2026-12-11)
 
-1. **Headline list.** Should the card lead with the 25 published opportunities (what a reader acted on) or the
-   `strong_bullish` class (what the ranking claims is best)? Both are recorded either way.
-2. **Backfill.** Do you want the reconstructed year (§7) on the card, clearly separated, or live-only from day one?
-3. **Horizons.** 5 / 20 / 60 / 250 sessions (= 1w / 1m / 3m / 1y) as above, or do you want a 10-session “two weeks”
-   column too?
+1. **Headline list: the 25 published opportunities** — the list a reader could have acted on. `strong_bullish` is
+   recorded alongside it as the second list, so “is the top of the ranking better than the rest?” stays answerable.
+2. **Backfill: yes, labelled `reconstructed`** and reported in its own rows. It is built in phase 3, and it is never
+   pooled with the live record (§6, rule 2).
+3. **Horizons: 5 / 20 / 60 / 250 sessions.** No 10-session column; four columns, each stated in sessions.
+
+## 13. What phase 1 shipped (and what it does not do yet)
+
+| Shipped | Where |
+|---|---|
+| Freezing the published lists, with `entry_close`, `bench_close`, tier, gate reason, `net_score`, cost and warning codes | `backend/tracker.py::freeze_row` / `journal_payload`, `backend/calculate_tracker.py::build_journal` |
+| Write-once journal: a second run on the same session returns `unchanged`, and a changed payload is refused, not applied | `calculate_tracker.py::save_journal` |
+| Outcomes at 5/20/60/250 **benchmark sessions** with `pending` / `ok` / `no_bar` / `stale` / `no_calendar`, excess vs the frozen benchmark level, net of the 1.2.0 round-trip cost, worst close inside the window | `tracker.py::horizon_outcome` |
+| Aggregates per (list, class, tier, horizon, method version, recorded) with `n`, every state counted, `insufficient` under 30 evaluated picks, Newey-West t-stat | `tracker.py::group_rows` / `_metrics` |
+| Basis drift flagged from the frozen vs stored entry price, return kept on one basis | `tracker.py::pick_outcome` |
+| Nightly step after the signals step, `continue-on-error` | `.github/workflows/daily_update.yml` |
+| 23 tests: session alignment, missing bars, pending, `no_bar`, `stale`, no entry bar, frozen benchmark, costs, max adverse, basis drift, no-look-ahead (truncated history gives the same outcome), minimum sample, published≠reconstructed, coverage, write-once journal, end-to-end rebuild | `tests/test_tracker.py` |
+| Data check: journal says what date it is, has a benchmark level, and every pick has a frozen entry price; group counts add up | `tools/check_data.py::check_tracker` |
+
+Not in phase 1: the `shadow` and `risks` lists (phase 2), the `reconstructed` backfill (phase 3), the card on the
+Signals tab and the per-pick drawer (phase 4), tier/regime splits (phase 5). Nor is there an erratum mechanism yet:
+`save_journal` refuses to rewrite a frozen day, which is the safe half of the rule — the correction path is phase 2.

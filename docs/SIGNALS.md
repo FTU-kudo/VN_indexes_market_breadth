@@ -362,6 +362,7 @@ mean-reversion conditions, not selling signals, and the UI does not pretend othe
 | `data/signals/score_history.json` | 120 sessions of integer scores (−1 = not available) for the sparklines | small |
 | `data/signals/validation.json` | §9 metrics, status, limitations | small |
 | `data/liquidity/daily/<as_of>.json` | append-only daily liquidity snapshot: tier, median traded value, days to exit, liquidity score, spread, dead and stale sessions, concentration (columnar) | ~75 KB/session |
+| `data/tracker/journal/<as_of>.json`, `data/tracker/{picks,outcomes}.json` | **track record** (written by `backend/calculate_tracker.py`, not by this module): the published lists frozen on the day and their forward outcomes — see [TRACKER.md](TRACKER.md) | ~10 KB/session, ~25 KB aggregate |
 
 All of them are written through `store.write_if_changed` (atomic, NaN → null, sorted keys): a re-run with unchanged input
 produces byte-identical files and therefore no commit. `as_of` is the only date in the payload; there are no
@@ -369,7 +370,7 @@ timestamps, so the output never depends on when the job ran.
 
 ## 12. Wiring
 
-`daily_update.yml`: collect → indicators → breadth → valuation → signals → commit. `fundamentals.yml` re-runs signals
+`daily_update.yml`: collect → indicators → breadth → valuation → signals → track record → commit. `fundamentals.yml` re-runs signals
 after it updates statements, so a new quarter is reflected the same day. The signals step is **fail-soft**: it is
 wrapped so a failure leaves the previous JSON in place and the workflow reports a warning instead of failing the data
 run (the site keeps working on yesterday's snapshot).

@@ -189,5 +189,11 @@ SIGNAL_COST_SELL_TAX_BPS = 10.0      # ASSUMPTION: Vietnamese sell-side transfer
 SIGNAL_BACKTEST_HORIZONS = (1, 5, 20, 60)   # forward sessions
 SIGNAL_BACKTEST_MIN_NAMES = 30       # a rebalance date needs this many scored names
 SIGNAL_BACKTEST_MIN_IC_DATES = 30    # ... and this many dates per era for the IC t-stat
+# ---- track record (docs/TRACKER.md): the published lists frozen on the day, and what happened next
+TRACKER_HORIZONS = {"1w": 5, "1m": 20, "3m": 60, "1y": 250}   # benchmark trading sessions, never calendar days
+TRACKER_MIN_SAMPLE = 30          # fewer evaluated picks -> "insufficient" and no hit rate is printed
+TRACKER_STALE_SESSIONS = 5       # a close unchanged over this many sessions is a non-trade, not a return
+TRACKER_BASIS_DRIFT_TOL = 0.005  # stored entry close off the frozen one by more than this -> basis_drift
+TRACKER_LISTS = ("opportunities", "strong")   # phase 1; `shadow` and `risks` follow in phase 2
 SIGNAL_REFERENCE_ENTITY_TYPES = DATA / "reference" / "entity_types.csv"   # optional override file
 SIGNAL_REFERENCE_SECTORS = DATA / "reference" / "sectors.csv"

@@ -136,6 +136,52 @@ def check_signals() -> list[str]:
     return out
 
 
+def check_tracker() -> list[str]:
+    """The track record (docs/TRACKER.md) is optional and write-once: these checks catch a journal that lies."""
+    out: list[str] = []
+    tdir = DATA / "tracker"
+    files = sorted((tdir / "journal").glob("*.json")) if (tdir / "journal").exists() else []
+    if not files:
+        print("\ntracker: no journal yet - the first 'python -m backend.calculate_tracker' run creates it")
+        return out
+    for f in files:
+        j = load(f) or {}
+        if j.get("as_of") != f.stem:
+            out.append(f"data/tracker/journal/{f.name} says as_of {j.get('as_of')}, not {f.stem}")
+        if not j.get("bench_close"):
+            out.append(f"data/tracker/journal/{f.name} has no benchmark level: excess returns cannot be computed")
+        if j.get("recorded") not in ("published", "reconstructed"):
+            out.append(f"data/tracker/journal/{f.name} has an unknown recorded label {j.get('recorded')!r}")
+        for name, rows in (j.get("lists") or {}).items():
+            bad = [r for r in rows if not r.get("symbol") or r.get("entry_close") is None]
+            if bad:
+                out.append(f"data/tracker/journal/{f.name}: {len(bad)} pick(s) in {name} have no symbol or no "
+                           f"frozen entry price")
+    o = load(tdir / "outcomes.json")
+    if not o:
+        out.append("data/tracker/outcomes.json is missing - run 'python -m backend.calculate_tracker --no-journal'")
+    else:
+        if o.get("as_of") != files[-1].stem:
+            out.append(f"data/tracker/outcomes.json is for {o.get('as_of')}, but the last journal day is "
+                       f"{files[-1].stem} - rerun 'python -m backend.calculate_tracker --no-journal'")
+        for row in o.get("groups") or []:
+            total = sum(row.get(k) or 0 for k in ("n_ok", "n_pending", "n_no_bar", "n_stale", "n_no_calendar"))
+            if row.get("n") != total:
+                out.append(f"tracker group {row.get('list')}/{row.get('horizon')} counts {total} states for "
+                           f"n={row.get('n')}")
+            if row.get("sample") == "ok" and row.get("hit_rate") is None:
+                out.append(f"tracker group {row.get('list')}/{row.get('horizon')} claims a sample but prints no "
+                           f"hit rate")
+    cov = (o or {}).get("coverage") or {}
+    print(f"\ntracker: {len(files)} session(s) {files[0].stem} .. {files[-1].stem}, "
+          f"{sum(v['picks'] for v in cov.values())} picks")
+    for name, c in sorted(cov.items()):
+        ev = ", ".join(f"{h} {n}" for h, n in c["evaluated"].items())
+        print(f"  {name:14} {c['picks']:4d} picks over {c['sessions']} session(s) {c['first_date']} .. "
+              f"{c['last_date']} [{c['published']} published, {c['reconstructed']} reconstructed] evaluated: {ev}")
+    return out
+
+
 def main() -> int:
     problems: list[str] = []
     fdir = DATA / "fundamentals"
@@ -204,6 +250,7 @@ def main() -> int:
             langs = {x["matched"].split("]")[0] + "]" for x in d["fields"].values() if x["matched"]}
             print(f"  {sym:5} {d['period']}: {'MISSING ' + ', '.join(miss) if miss else 'ok'}  via {', '.join(sorted(langs))}")
     problems += check_signals()
+    problems += check_tracker()
 
     if problems:
         print("\nPROBLEMS:\n" + "\n".join(" - " + p for p in problems))

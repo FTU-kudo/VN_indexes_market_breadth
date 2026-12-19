@@ -50,6 +50,12 @@ jobs:
       - name: Signals (Signal Analysis tab)
         continue-on-error: true
         run: python -m backend.calculate_signals
+      # Track record (docs/TRACKER.md): freezes the lists the signals step just published, then re-measures every
+      # older pick at 5/20/60/250 sessions. Optional like signals - a failure here must not block the data run, and
+      # the journal simply starts one session later. Committed by the `git add -A data` step below.
+      - name: Track record (frozen picks + forward outcomes)
+        continue-on-error: true
+        run: python -m backend.calculate_tracker
       - run: python -m backend.validate_data
       - run: python -m backend.history_coverage   # actual start year of prices, statements and valuation
       - run: python -m backend.era_compare        # before / after 2020 comparison with generated highlights
