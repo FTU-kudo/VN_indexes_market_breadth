@@ -12,6 +12,7 @@ unchanged input leaves the repository byte-identical):
   data/signals/summary.json         counts, sector heat, top opportunities/risks, regime history
   data/signals/changes.json         what changed versus the previous session
   data/signals/score_history.json   last 120 sessions of scores (integers, -1 = not available)
+  data/liquidity/daily/<date>.json  append-only daily liquidity snapshot (method 1.2.0, section 6.3)
   data/signals/validation.json      written by backend/signals_backtest.py, never touched here
 
 Warnings never move the score silently: a critical warning caps the class at Neutral and the UI shows both numbers.
@@ -25,11 +26,13 @@ import math
 import sys
 from collections import Counter
 from datetime import date
+from typing import Mapping
 
 import numpy as np
 import pandas as pd
 
 from . import config as C
+from . import liquidity as L
 from . import signals as S
 from .classification import SECTOR_INDEX_NAMES, load_classification, read_reference
 from .store import load_prices, read_json, write_if_changed
@@ -174,6 +177,91 @@ def json_rows_at(panel: dict[str, pd.DataFrame], at: pd.Timestamp) -> dict[str, 
     return {k: v.loc[at] for k, v in panel.items() if at in v.index}
 
 
+LIQ_ROW_FIELDS = ("liq_tier", "median_value_vnd", "median_value_120_vnd", "turnover_pct", "days_to_exit",
+                  "exit_difficult", "spread_bps", "volume_concentration", "stale_days_20", "liq_trend",
+                  "limit_locked", "lock_days_5", "liq_score", "cost_bps")
+
+
+def liquidity_row(liq: pd.DataFrame | None, sym: str) -> dict:
+    """The additive per-symbol liquidity fields of one snapshot row (method 1.2.0); None where not measured."""
+    if liq is None or sym not in liq.index:
+        return {k: None for k in LIQ_ROW_FIELDS}
+    r = liq.loc[sym]
+    out = {}
+    for k in LIQ_ROW_FIELDS:
+        v = r.get(k)
+        if isinstance(v, np.generic):
+            v = v.item()
+        if isinstance(v, float) and not math.isfinite(v):
+            v = None
+        out[k] = v
+    return out
+
+
+def liq_row_dict(liq: pd.DataFrame | None, sym: str) -> dict:
+    """`liquidity.liquidity_warnings` input for one symbol (aliases the warning code reads)."""
+    row = liquidity_row(liq, sym)
+    row["tier"] = row["liq_tier"]
+    row["trend"] = row["liq_trend"]
+    row["stale_days"] = row["stale_days_20"]
+    row["lock_days"] = row["lock_days_5"]
+    if row["days_to_exit"] is None:
+        row["days_to_exit"] = math.inf if row["liq_tier"] != "NA" else None
+    return row
+
+LIQ_METRIC_WINDOW = 130     # sessions read for the 1.2.0 metrics: enough for median(120) without touching the panels
+
+
+def liquidity_metrics(P: dict[str, pd.DataFrame], as_of: pd.Timestamp, exchange: Mapping[str, str],
+                      mcap_bn: Mapping[str, float] | None = None) -> pd.DataFrame:
+    """Per-symbol liquidity metrics for `as_of` (method 1.2.0).
+
+    Reads only the last `LIQ_METRIC_WINDOW` sessions of the panel, so the cost is one 130-row window rather than the
+    whole 1,560-bar history. Returns one row per symbol with the tier, the median traded value (VND), days to exit,
+    the spread estimate, concentration, staleness, the liquidity score, the assumed round-trip cost and net_score.
+    Everything here is descriptive: no column of this frame enters the composite score.
+    """
+    c = P["c"].tail(LIQ_METRIC_WINDOW).astype("float64")
+    h = P["h"].tail(LIQ_METRIC_WINDOW).astype("float64")
+    lo = P["l"].tail(LIQ_METRIC_WINDOW).astype("float64")
+    v = P["v"].tail(LIQ_METRIC_WINDOW).astype("float64")
+    med20 = L.median_value(c, v).loc[as_of]
+    med120 = L.median_value(c, v, window=120).loc[as_of]
+    zero20 = L.zero_volume_days(v).loc[as_of]
+    stale20 = L.stale_days(c).loc[as_of]
+    conc = L.volume_concentration(v).loc[as_of]
+    spread = L.corwin_schultz_spread(h, lo).loc[as_of]
+    trend = L.trend_ratio(med20, med120)
+    sigma = c.pct_change().tail(60).std(ddof=1)
+    limits = L.limit_frame(c.columns, exchange)
+    locks = L.lock_count(h, lo, c, c.shift(1), limits, volume=v).loc[as_of]
+    rows = {}
+    for sym in c.columns:
+        med = float(med20.get(sym)) if med20.get(sym) is not None and np.isfinite(med20.get(sym, np.nan)) else None
+        dte = L.days_to_exit(med)
+        tier = L.tier(med)
+        cost = L.roundtrip_cost_bps(None if not np.isfinite(sigma.get(sym, np.nan)) else float(sigma.get(sym)),
+                                   C.LIQ_PARTICIPATION)
+        rows[sym] = {
+            "liq_tier": tier,
+            "median_value_vnd": None if med is None else round(med, 0),
+            "median_value_120_vnd": rnd(med120.get(sym), 0),
+            "turnover_pct": (round(med / (mcap_bn[sym] * 1e9) * 100, 4)
+                             if med and mcap_bn and mcap_bn.get(sym) else None),
+            "days_to_exit": None if not np.isfinite(dte) else round(dte, 2),
+            "exit_difficult": bool(not np.isfinite(dte) or dte > C.LIQ_EXIT_WARN_DAYS),
+            "spread_bps": rnd(spread.get(sym), 1),
+            "volume_concentration": rnd(conc.get(sym), 3),
+            "stale_days_20": None if not np.isfinite(stale20.get(sym, np.nan)) else int(stale20.get(sym)),
+            "zero_days_20": None if not np.isfinite(zero20.get(sym, np.nan)) else int(zero20.get(sym)),
+            "liq_trend": rnd(trend.get(sym), 3),
+            "limit_locked": bool(locks.get(sym, 0) >= 1),
+            "lock_days_5": int(locks.get(sym, 0)) if np.isfinite(locks.get(sym, np.nan)) else 0,
+            "liq_score": L.liq_score(med, dte, zero20.get(sym), stale20.get(sym), conc.get(sym)),
+            "cost_bps": round(float(cost), 1),
+        }
+    return pd.DataFrame.from_dict(rows, orient="index").reindex(c.columns)
+
 # --------------------------------------------------------------------------------------------- main pipeline
 def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
     stocks = read_json(C.DATA / "stocks.json", []) or []
@@ -268,6 +356,14 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
     halted = S.halted_panel(c)
     tier_now = S.liquidity_tier(adv.loc[as_of])
     band_now = S.liquidity_band(adv.loc[as_of], adv_vol.loc[as_of], zero_days.loc[as_of])
+    # ---- method 1.2.0: median-based tiers, exit cost, market regime and the hard gate
+    val = (read_json(C.DATA / "valuation" / "snapshot.json", {}) or {}).get("rows", []) or []
+    mcap_bn = {r["symbol"]: r["mcap"] / 1e9 for r in val if r.get("mcap") and r.get("symbol")}
+    liq = liquidity_metrics(P, as_of, exchange, mcap_bn)
+    hose_cols = [s for s in c.columns if exchange.get(s) == "HOSE"]
+    mkt_series = (P["c"][hose_cols].astype("float64") * C.PRICE_UNIT_VND * P["v"][hose_cols].astype("float64")).sum(axis=1, min_count=1)
+    market = L.market_state(mkt_series.loc[:as_of])
+    locked_now = liq["limit_locked"].reindex(c.columns).fillna(False).astype(bool)
     flags = S.warning_flags(c, P["o"], P["h"], P["l"], P["v"], exchange, entity, adv, zero_days, halted,
                             adv_vol=adv_vol, fund=fund, pe=panels.get("_pe"), pb=panels.get("_pb"),
                             sector_of=sector_of)
@@ -284,6 +380,12 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
     untradeable = (tier_now.reindex(c.columns) == "untradeable").fillna(False)
     cap.loc[as_of, untradeable] = 2
     classes.loc[[as_of]] = S.apply_caps(classes.loc[[as_of]], cap)
+    # `class_before_gate` is the class the 1.1.0 pipeline would have shown: after the critical and untradeable caps,
+    # before the liquidity gate. The UI can therefore print "Bullish (capped from Strong bullish)" honestly.
+    class_before_gate = classes.loc[[as_of]].copy()
+    gated, gate_cap, gate_reason = S.liquidity_gate_panel(classes.loc[[as_of]], liq["liq_tier"],
+                                                          band_now, halted.loc[as_of].fillna(False), locked_now)
+    classes.loc[[as_of]] = S.apply_caps(gated, gate_cap)
     days = S.days_in_class(classes)
 
     # ---- per-stock rows for `as_of`
@@ -332,13 +434,21 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
                         "text": f"Bearish or avoid with ADV20 of {S._fmt_vnd(adv_vnd)}: too thin to exit a position in size.",
                         "value": None if adv_vnd is None else round(float(adv_vnd), 0)}]
 
-            ws.sort(key=lambda w: ({"critical": 0, "warning": 1, "info": 2}[w["severity"]], w["code"]))
-        close = last["close"].get(sym) if "close" in last else None
+        have = {w["code"] for w in ws}
+        extra = [w for w in L.liquidity_warnings(liq_row_dict(liq, sym), band=band_now.get(sym), class_index=cls_i)
+                 if w["code"] not in have]
+        if extra:
+            ws = ws + extra
+        ws.sort(key=lambda w: ({"critical": 0, "warning": 1, "info": 2}[w["severity"]], w["code"]))
+        close = last["close"] if "close" in last else None
+        close = close.get(sym) if close is not None else None
         pc = prev_close.get(sym) if prev_close is not None else None
         chg = (float(close) / float(pc) - 1) * 100 if close and pc and np.isfinite(pc) and pc > 0 else None
         cap_reason = None
         if bool(critical_today.at[as_of, sym]):
             cap_reason = "critical_warning"
+        elif gate_reason.get(sym):
+            cap_reason = str(gate_reason.get(sym))
         elif bool(untradeable.get(sym, False)):
             cap_reason = "untradeable"
         rows.append({
@@ -353,6 +463,11 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
             "adv20_vol": rnd(adv_shares, 0),
             "zero_vol_days_20": None if dead is None or not np.isfinite(dead) else int(dead),
             "liquidity_band": band_now.get(sym, "unknown"),
+            **liquidity_row(liq, sym),
+            "net_score": L.net_score(sc, None if sym not in liq.index else liq.at[sym, "cost_bps"]),
+            "class_before_gate": (S.CLASSES[int(class_before_gate.at[as_of, sym])]
+                                   if pd.notna(class_before_gate.at[as_of, sym]) and int(class_before_gate.at[as_of, sym]) >= 0 else None),
+            "gate_reason": gate_reason.get(sym),
             "score": sc,
             "signal": S.CLASSES[cls_i] if cls_i >= 0 else None,
             "confidence": rnd(conf.at[as_of, sym], 0) if sc is not None else None,
@@ -391,11 +506,62 @@ def build(as_of_arg: str = "", symbols_arg: str = "") -> dict:
         "score": score, "classes": classes, "fam_score": fam_score, "adv": adv, "tier": tier_now,
         "regime": regime, "regime_hist": regime_hist, "bench_close": bench_close,
         "composite": comp, "flags": flags, "total": len(c.columns), "sector_of": sector_of,
-        "critical_today": critical_today,
+        "critical_today": critical_today, "liq": liq, "market": market,
+        "gate": gate_reason, "class_before_gate": class_before_gate,
     }
 
 
 # --------------------------------------------------------------------------------------------- outputs
+def liquidity_block(res: dict) -> dict:
+    """Market-level liquidity block: the regime, the tier census and what the gate did (method 1.2.0).
+
+    One place for the numbers the UI shows in the market card and the validation card. `tiers` counts the whole
+    universe, `gate` counts the labels the hard gate changed, so the before/after is visible without a diff.
+    """
+    liq = res.get("liq")
+    tiers = Counter(liq["liq_tier"].tolist()) if liq is not None and len(liq) else Counter()
+    rows = res["rows"]
+    before = sum(1 for r in rows if r.get("class_before_gate") in ("bullish", "strong_bullish"))
+    after = sum(1 for r in rows if r.get("signal") in ("bullish", "strong_bullish"))
+    reasons = Counter(r["gate_reason"] for r in rows if r.get("gate_reason"))
+    market = res.get("market") or {}
+    return {
+        "market": {**market, "dry": market.get("state") == "thin",
+                    "warning": "MARKET_LIQUIDITY_DRY" if market.get("state") == "thin" else None},
+        "tiers": {t: int(tiers.get(t, 0)) for t in C.LIQ_TIERS},
+        "tier_edges_vnd": {name: edge for name, edge in C.LIQ_TIER_EDGES_VND},
+        "gate": {"bullish_before": before, "bullish_after": after,
+                  "capped": int(sum(reasons.values())), "reasons": dict(sorted(reasons.items()))},
+        "assumptions": {"position_vnd": C.LIQ_POSITION_VND, "participation": C.LIQ_PARTICIPATION,
+                         "impact_coef": C.LIQ_IMPACT_COEF,
+                         "note": "ASSUMPTION - VERIFY: position size, participation cap and impact coefficient"},
+    }
+
+
+def liquidity_daily_payload(res: dict) -> dict:
+    """The append-only daily liquidity snapshot (method 1.2.0, section 6.3; approved by the owner in round 10).
+
+    One file per session under `data/liquidity/daily/<as_of>.json`, columnar so it stays small, written through
+    `store.write_if_changed` so a re-run on the same data is byte-identical. It exists because the tier and the
+    exit cost cannot be reconstructed later: `close` is split-adjusted and `volume` is not (docs/LIQUIDITY_SCAN.md
+    4.1), so `close x volume` in 2010 is not the traded value of 2010. History for the backtest starts here.
+    """
+    liq = res["liq"]
+    fields = ["liq_tier", "median_value_vnd", "days_to_exit", "liq_score", "spread_bps", "zero_days_20",
+              "stale_days_20", "volume_concentration"]
+    symbols = list(liq.index)
+    data = []
+    for sym in symbols:
+        row = liquidity_row(liq, sym)
+        data.append([row.get(f) for f in fields])
+    return {"as_of": res["as_of"].strftime("%Y-%m-%d"), "method_version": C.SIGNAL_METHOD_VERSION,
+            "window_sessions": C.LIQ_WINDOW,
+            "tier_edges_vnd": {name: edge for name, edge in C.LIQ_TIER_EDGES_VND},
+            "assumptions": {"position_vnd": C.LIQ_POSITION_VND, "participation": C.LIQ_PARTICIPATION,
+                            "note": "ASSUMPTION - VERIFY"},
+            "fields": fields, "symbols": symbols, "rows": data}
+
+
 def snapshot_payload(res: dict) -> dict:
     return {
         "as_of": res["as_of"].strftime("%Y-%m-%d"),
@@ -407,6 +573,7 @@ def snapshot_payload(res: dict) -> dict:
         "universe": {"total": res["total"], "eligible": sum(1 for r in res["rows"] if r["signal"]),
                      "excluded": dict(sorted(res["excluded"].items()))},
         "method": S.method_dict(),
+        "liquidity": liquidity_block(res),
         "rows": res["rows"],
     }
 
@@ -441,11 +608,18 @@ def summary_payload(res: dict) -> dict:
                 "score": r["score"], "signal": r["signal"], "confidence": r["confidence"],
                 "setups": r["setups"], "adv20_vnd": r["adv20_vnd"], "adv20_vol": r.get("adv20_vol"),
                 "zero_vol_days_20": r.get("zero_vol_days_20"), "liquidity_band": r.get("liquidity_band"),
+                "liq_tier": r.get("liq_tier"), "median_value_vnd": r.get("median_value_vnd"),
+                "days_to_exit": r.get("days_to_exit"), "net_score": r.get("net_score"),
+                "class_before_gate": r.get("class_before_gate"), "gate_reason": r.get("gate_reason"),
                 "close": r["close"], "chg_pct": r["chg_pct"],
                 "warnings": [{"code": w["code"], "severity": w["severity"], "text": w["text"]} for w in r["warnings"]],
                 "drivers": [d["factor"] for d in r["drivers"][:3]]}
 
-    opp = sorted([r for r in rows if r["signal"] in ("bullish", "strong_bullish") and tradeable(r)],
+    def liquid_enough(r: dict) -> bool:
+        """Method 1.2.0: only tiers L1-L3 may appear as an opportunity, whatever the class says."""
+        return str(r.get("liq_tier")) in C.LIQ_TIER_TOP
+
+    opp = sorted([r for r in rows if r["signal"] in ("bullish", "strong_bullish") and tradeable(r) and liquid_enough(r)],
                  key=lambda r: (-(r["score"] or 0), r["symbol"]))[:25]
     # Risks keep the tradeable names *and* add the ones the Opportunities gate would hide: a bearish micro-cap with
     # no exit liquidity is a risk precisely because nobody is watching it. Those carry the EXIT_RISK warning.
@@ -457,12 +631,14 @@ def summary_payload(res: dict) -> dict:
     return {
         "as_of": as_of.strftime("%Y-%m-%d"),
         "method_version": C.SIGNAL_METHOD_VERSION,
+        "liquidity": liquidity_block(res),
         "counts": {c: by_signal.get(c, 0) for c in S.CLASSES},
         "coverage": {"total": res["total"], "eligible": sum(1 for r in rows if r["signal"]),
                      "excluded": dict(sorted(res["excluded"].items())),
                      "illiquid": int((res["tier"] == "illiquid").sum()), "untradeable": int((res["tier"] == "untradeable").sum()),
                      "bands": dict(sorted(bands.items())), "opportunity_eligible": sum(
-                         1 for r in rows if r["signal"] in ("bullish", "strong_bullish") and tradeable(r))},
+                         1 for r in rows if r["signal"] in ("bullish", "strong_bullish") and tradeable(r)
+                         and str(r.get("liq_tier")) in C.LIQ_TIER_TOP)},
         "warnings": {"by_code": dict(sorted(warn_counts.items())), "by_severity": dict(sorted(by_sev.items())),
                      "stocks_with_critical": int(sum(1 for r in rows if any(w["severity"] == "critical" for w in r["warnings"])))},
         "sector_heat": heat,
@@ -476,15 +652,24 @@ def changes_payload(res: dict, prev: pd.Timestamp | None) -> dict:
     rows = {r["symbol"]: r for r in res["rows"]}
     if prev is None:
         return {"as_of": res["as_of"].strftime("%Y-%m-%d"), "previous_session": None,
-                "new_bullish": [], "upgrades": [], "downgrades": [], "new_critical": []}
+                "new_bullish": [], "upgrades": [], "downgrades": [], "new_critical": [],
+                "liquidity_gate_moves": 0}
     cls_col = res["classes"]
     new_bull, up, down = [], [], []
+    gate_moves = 0
     for sym, r in rows.items():
         now = cls_col.at[res["as_of"], sym]
         was = cls_col.at[prev, sym]
         if not np.isfinite(now) or not np.isfinite(was) or now < 0 or was < 0:
             continue
         if now != was:
+            # A move the liquidity gate caused is not a session change: the class before the gate is untouched, so
+            # reporting 63 "downgrades" on the day the gate ships would misdescribe the market. They are counted
+            # separately (`liquidity_gate_moves`) and explained per row by `gate_reason`.
+            before = r.get("class_before_gate")
+            if r.get("gate_reason") and before is not None and before == S.CLASSES[int(was)]:
+                gate_moves += 1
+                continue
             item = {"symbol": sym, "from": S.CLASSES[int(was)], "to": S.CLASSES[int(now)], "score": r["score"]}
             if now > was:
                 up.append(item)
@@ -504,7 +689,7 @@ def changes_payload(res: dict, prev: pd.Timestamp | None) -> dict:
             "new_bullish": sorted(new_bull, key=lambda x: x["symbol"]),
             "upgrades": sorted(up, key=lambda x: x["symbol"]),
             "downgrades": sorted(down, key=lambda x: x["symbol"]),
-            "new_critical": new_critical}
+            "new_critical": new_critical, "liquidity_gate_moves": gate_moves}
 
 
 def score_history_payload(res: dict) -> dict:
@@ -535,6 +720,8 @@ def main(argv: list[str] | None = None) -> int:
     wrote["summary.json"] = write_if_changed(out / "summary.json", summary_payload(res))
     wrote["changes.json"] = write_if_changed(out / "changes.json", changes_payload(res, prev))
     wrote["score_history.json"] = write_if_changed(out / "score_history.json", score_history_payload(res))
+    wrote[f"liquidity/daily/{as_of.strftime('%Y-%m-%d')}.json"] = write_if_changed(
+        C.DATA / "liquidity" / "daily" / f"{as_of.strftime('%Y-%m-%d')}.json", liquidity_daily_payload(res))
 
     counts = Counter(r["signal"] for r in res["rows"] if r["signal"])
     ent = Counter(res["entity"].values())

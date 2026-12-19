@@ -6,7 +6,9 @@ shell is arithmetic, not information: nobody can buy or sell size in it, and the
 one order moving a shallow book.
 
 This document defines the liquidity numbers used by both the **Screener** and the **Signal Analysis** tab, the bands
-they are cut into, and exactly how each consumer reacts. One module computes them (`backend/liquidity.py`), one set of
+and tiers they are cut into, and exactly how each consumer reacts. Method **1.2.0** adds the five tiers, the hard gate,
+the exit/cost numbers and the new warning codes; the measured distribution they were frozen against is in
+`docs/LIQUIDITY_SCAN.md`. One module computes them (`backend/liquidity.py`), one set of
 thresholds parametrises them (`backend/config.py`, `LIQ_*` / `SIGNAL_*`), and the method block written into
 `data/signals/snapshot.json` records them, so the UI cannot describe a rule that is not the rule.
 
@@ -23,9 +25,11 @@ below is computed from that.
 
 Properties that matter:
 
-* **Simple average, not median.** Method `1.1.0` replaced the 20-session median used before, because the Screener, the
-  opportunity gate and the warnings must read the same number. A mean reacts to one huge session; that is deliberate —
-  the bands are *gates*, and a single 500 bn dong print is real liquidity.
+* **Simple average for the bands, median for the tier.** The bands (§2) and the opportunity gate read the 20-session
+  mean, so the Screener column, the gate and the warnings cannot disagree. The 1.2.0 **tier** (§2.1) reads the
+  20-session **median** instead: inside one name the mean is 1.3× the median for a typical HOSE symbol and 46× at p99,
+  and the tier is the line that decides whether a class may be bullish at all. A single block print can lift the mean
+  over a gate; it cannot lift the median of twenty sessions.
 * **`min_periods = 20`.** A symbol with fewer than 20 sessions in its window has **no** ADV20 (`NaN`/`null`), never a
   partial average. The Screener treats a missing ADV20 as *not liquid*: no data never passes a liquidity filter.
 * **Value uses the close, not the VWAP.** The feed has no turnover field per session for every symbol; close × volume
@@ -50,6 +54,24 @@ genuinely trades 5 bn a day.
 
 On the current snapshot (1,518 symbols with ADV20) the distribution is **1,257 illiquid · 76 low · 185 tradeable or
 better** — which is the whole argument for this work: 83 % of the universe cannot absorb a normal retail order.
+
+### 2.1 Tiers L1–L5 (method 1.2.0)
+
+The tier is the **20-session median** traded value, cut at the same lines on HOSE, HNX and UPCOM:
+
+| Tier | Median traded value | Measured 2026-12-18 | Meaning |
+|---|---|---|---|
+| `L1` | ≥ 50 bn VND | 42 | institutional depth |
+| `L2` | 10–50 bn | 72 | comfortable for size |
+| `L3` | 3–10 bn | 60 | the floor of "tradeable" |
+| `L4` | 0.5–3 bn | 113 | a retail order moves the price |
+| `L5` | < 0.5 bn | 1,229 | no continuous market |
+
+`L3`'s floor is the same 3.0 bn as `LIQ_TRADE_ADV_VND`, deliberately: the tier table and the band table must not
+disagree about where "tradeable" starts. Why these lines and not the brief's 2 bn: at a 2 bn floor, 81% of the market
+sits in L5 and 15 names move between L3 and L4 across the entire exchange — the boundary is not where the data changes.
+`docs/LIQUIDITY_SCAN.md` §3 has the percentiles and the per-index cross-tab (VN30 22/8/0/0/0, HNX30 3/4/6/8/9 — index
+membership is not liquidity).
 
 ## 3. What each consumer does with them
 
@@ -101,7 +123,50 @@ volume-derived flow factors (`volume_pressure`, `obv_slope20`) are pulled halfwa
 `p' = 50 + 0.5 × (p − 50)`. The factor keeps its weight, its sign and its other half; what it loses is the claim that a
 single order moving a shallow book is evidence of accumulation. Money-flow factors on a deep tape are untouched.
 
-### 3.6 Signals — Warnings
+### 3.6 Signals — The hard gate (method 1.2.0)
+
+Before any list or label is written, a class is capped — never lifted:
+
+| Condition | Cap | `gate_reason` |
+|---|---|---|
+| tier `L5` | Neutral | `illiquid_tier` |
+| band `illiquid` (value, share count or ≥ 3 dead sessions) | Neutral | `illiquid_band` |
+| `HALTED` (no bar in 5 sessions) | Neutral | `halted` |
+| locked at the floor in the last 5 sessions | Neutral | `limit_locked_floor` |
+| tier `L4` | Bullish | `low_liquidity_tier` |
+
+Each row keeps **`class_before_gate`** and **`gate_reason`**, so the table shows `Bullish` with a `capped` tag and the
+drawer explains what it would have been and why the gate fired — the same "never change a class silently" rule the
+critical warnings already follow. A `bearish`/`avoid` name is returned unchanged: the gate exists to stop thin names
+being sold to the reader as opportunities, not to hide them, and there is no retail short selling in Vietnam.
+
+The Opportunities list additionally requires tier `L1`–`L3`; a name in L4 can be `Bullish` but is not an opportunity.
+On 2026-12-18 the gate capped **63** classes (44 L5, 17 illiquid band, 2 L4) and bullish labels went **109 → 48**.
+
+### 3.7 Signals — Exit, cost and the liquidity score
+
+| Field | Definition | Where |
+|---|---|---|
+| `median_value_vnd` | median of `close × 1,000 × volume` over 20 sessions (zeros included) | row, drawer |
+| `turnover_pct` | `median_value / market cap × 100` (the Valuation tab's market cap) | row, drawer |
+| `days_to_exit` | `position / (participation × median_value)`; `null` = never | row, drawer |
+| `exit_difficult` | `days_to_exit > 5` | row |
+| `spread_bps` | Corwin–Schultz (2012) two-day high-low estimate, median of 20, clamped at 0 | row |
+| `volume_concentration` | busiest session ÷ window volume | row |
+| `stale_days_20` | unchanged closes in 20 (a flat print is a non-trade) | row |
+| `liq_trend` | median(20) ÷ median(120) | row |
+| `liq_score` | 0–100 blend of value (0.45), exit (0.25), stability (0.15), smoothness (0.15) | row, drawer |
+| `cost_bps` | 2 × 15 bps brokerage + 10 bps sell tax + `0.1 × σ × √participation` impact | row, drawer |
+| `net_score` | `score − min(20, cost_bps / 10)` — display and ranking aid, never a class input | row, drawer |
+
+**Everything here is descriptive.** No liquidity number enters the composite score. `net_score` is a documented
+monotone penalty (10 bps per point), not a claim that a percentile score converts into basis points.
+
+**The position is an assumption.** 1 bn VND at 10% of a session's traded value, with an impact coefficient of 0.1, are
+config values marked "assumption — verify" in `config.py`, in the drawer and in the method block. Measured with those
+numbers: no L1–L3 name needs more than 5 sessions to exit; the L4 median is 9.9 and 642 names market-wide exceed 5.
+
+### 3.8 Signals — Warnings
 
 | Code | Fires when | Severity |
 |---|---|---|
@@ -109,9 +174,23 @@ single order moving a shallow book is evidence of accumulation. Money-flow facto
 | `LOW_LIQUIDITY` | `ADV20_VAL < 3.0 bn` **or** `ADV20_VOL < 100,000` | warning |
 | `EXIT_RISK` | `bearish`/`avoid` **and** `ADV20_VAL < 0.5 bn` | warning |
 | `ZERO_VOLUME_DAYS` | `ZERO_VOL_DAYS_20 ≥ 4` | warning |
+| `LIQUIDITY_DRYING_UP` | median(20) < 50% of median(120) | warning |
+| `VOLUME_CONCENTRATION` | busiest session ≥ 50% of the window volume | warning |
+| `STALE_PRICE` | ≥ 10 unchanged closes in 20 | warning |
+| `WIDE_SPREAD` | Corwin–Schultz estimate ≥ 100 bps | info |
+| `LIMIT_LOCKED_FLOOR` | locked at the floor (no range, traded) in the last 5 | warning |
+| `EXIT_DIFFICULT` | > 5 sessions to exit, **tiers L1–L4 only** | warning |
+| `MARKET_LIQUIDITY_DRY` | market traded value below the 20th percentile of 250 sessions | warning |
 
-`LOW_LIQUIDITY` and `EXIT_RISK` are new in method `1.1.0` and appear in the `Top warnings` column as
-`LOW LIQUIDITY` and `ILLIQUID / EXIT RISK`. They are warnings, not criticals: they never cap a class.
+`LOW_LIQUIDITY` and `EXIT_RISK` are new in method `1.1.0`; the last seven are new in `1.2.0` and appear in the `Top
+warnings` column as-is. They are warnings, not criticals: they never cap a class, so the **Critical flags** KPI does
+not move when one of them fires (44 on 2026-12-18, exactly as before).
+
+Two calibrations were made against the measured data rather than the brief's numbers:
+`EXIT_DIFFICULT` is limited to L1–L4 (an L5 name is already `ILLIQUID` and blocked — repeating it would add a weaker
+second flag to 1,229 rows), and `STALE_PRICE` fires at 10 rather than 4 unchanged sessions (at 4 it fires on 80% of the
+universe, because 243 symbols are flat on all twenty sessions). `MARKET_LIQUIDITY_DRY` is raised once per market in
+`summary.liquidity.market`, not per stock.
 
 ## 4. Configuration
 
@@ -127,6 +206,13 @@ single order moving a shallow book is evidence of accumulation. Money-flow facto
 | `SIGNAL_FBREAK_ADV_VND` / `_DAMP` | 3.0 bn / 0.5 | false-breakout guard |
 | `SIGNAL_EXIT_RISK_ADV_VND` | 0.5 bn | `EXIT_RISK` |
 | `SIGNAL_MIN_ADV_VND` / `SIGNAL_UNTRADEABLE_ADV_VND` | 1.0 bn / 0.1 bn | `ILLIQUID`, class cap |
+| `LIQ_TIER_EDGES_VND` | 50 / 10 / 3 / 0.5 bn | tiers L1–L5 |
+| `LIQ_GATE_BLOCK_TIERS` / `LIQ_GATE_CAP_TIERS` | `L5` → Neutral / `L4` → Bullish | the hard gate |
+| `LIQ_POSITION_VND` / `LIQ_PARTICIPATION` / `LIQ_IMPACT_COEF` | 1 bn / 10% / 0.1 | `days_to_exit`, `cost_bps` (**assumption — verify**) |
+| `LIQ_EXIT_WARN_DAYS` / `LIQ_STALE_DAYS_WARN` / `LIQ_WIDE_SPREAD_BPS` | 5 / 10 / 100 | `EXIT_DIFFICULT`, `STALE_PRICE`, `WIDE_SPREAD` |
+| `LIQ_CONCENTRATION_WARN` / `LIQ_DRY_TREND` / `LIQ_LIMIT_LOCK_DAYS` | 0.5 / 0.5 / 1 | concentration, drying up, floor lock |
+| `LIQ_MARKET_WINDOW` / `_THIN_PCT` / `_AMPLE_PCT` | 250 / 20 / 50 | market regime (§7) |
+| `LIQ_SCORE_BPS_PER_POINT` / `_MAX_PENALTY` / `_WEIGHTS` | 10 / 20 / 0.45-0.25-0.15-0.15 | `net_score`, `liq_score` (**assumption — verify**) |
 
 Every one of these is written into `data/signals/snapshot.json → method.liquidity` on each run, so the Signal
 Methodology panel shows the numbers the run actually used.
@@ -134,7 +220,20 @@ Methodology panel shows the numbers the run actually used.
 ## 5. Limitations
 
 * **Close × volume is a proxy for turnover.** Large negotiated (put-through) trades are inside the volume but not in
-  the printed price path, so ADV20 can overstate what is available at the screen price.
+  the printed price path, so ADV20 can overstate what is available at the screen price. Measured: the VNINDEX volume is
+  1.17–1.97× the summed volume of its HOSE constituents over the last 20 sessions, so negotiated deals (or a wider
+  board) are indeed inside `v`. `DeemVol` / `LastMVol` are not collected yet; `data/liquidity/daily/` (§6.3) starts the
+  history that will let this be split later.
+* **Adjusted closes, raw volume.** Stored `close` is split/dividend-adjusted while `volume` is the raw shares traded,
+  so `close × volume` on a 2010 bar understates that year's traded value — 708 of 1,199 symbols grew their share count
+  by ≥ 1.5× since 2010 (DXG 158×). The last-20-session tiering is sound; historical liquidity must be built from the
+  daily snapshot, never recomputed from old bars.
+* **Corwin–Schultz degenerates on dormant names.** A symbol whose high equals its low for weeks has a tiny `beta` and a
+  negative `alpha`; the estimate is clamped at 0, which must be read as "no estimate", not as a tight spread.
+  Median by tier on this data: L1 69, L2 67, L3 82, L4 76 bps — the estimator barely separates tiers, so `WIDE_SPREAD`
+  keys on the upper tail (p90 120 bps) rather than the median.
+* **Amihud is rank-only.** Its median is 0 for L1–L4 because most sessions have a zero return; the level is meaningless
+  and only an inverted rank is used.
 * **The bands are static.** Vietnamese liquidity is highly seasonal (Tết, margin-call episodes, index reviews); a
   fixed bn-VND floor does not know that February is thin. Percentile-of-market thresholds would adapt, and would also
   move every historical backtest — not a change to make silently.

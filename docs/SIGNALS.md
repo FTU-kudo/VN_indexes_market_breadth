@@ -9,9 +9,15 @@ never drift from the method that produced it.
 inside the Vietnamese equity universe on one date. They say nothing about the market going up. A "bearish" class means
 *avoid or reduce* — there is no retail short selling in Vietnam, so the wording is deliberately not "sell".
 
-Method `1.1.0` adds explicit liquidity: ADV20 in value *and* shares, four bands, an Opportunities gate, a low-band
+Method `1.1.0` added explicit liquidity: ADV20 in value *and* shares, four bands, an Opportunities gate, a low-band
 confidence penalty, a false-breakout damping of the volume factors and two new warnings (`LOW_LIQUIDITY`, `EXIT_RISK`).
-`docs/LIQUIDITY.md` is the reference for all of it.
+
+Method `1.2.0` adds the **hard liquidity gate**: five tiers cut from the 20-session *median* traded value, a cap that
+stops thin names carrying a bullish label (L5 / illiquid band / halted / floor-locked → Neutral, L4 → at most Bullish),
+`class_before_gate` and `gate_reason` on every row, exit and cost fields (`days_to_exit`, `cost_bps`, `net_score`), a
+market liquidity regime, seven new warning codes and an append-only daily snapshot in `data/liquidity/daily/`.
+`docs/LIQUIDITY.md` is the reference for all of it; `docs/LIQUIDITY_SCAN.md` has the measured distribution the
+thresholds were frozen against.
 
 Status of the method on 2020→today data is stated on the page itself (`validated` or
 **`Experimental – not validated`**), taken from `data/signals/validation.json`. If the file is missing or the metrics do
@@ -183,13 +189,19 @@ The same weighted mean with the *same* weights is used for every date in the bac
 - **Regime downgrade** (`downgrade_for_regime`): in a `risk-off` regime every bullish class moves down one level.
 - A class is never described as "buy" or "sell".
 
-## 4b. Liquidity (method 1.1.0)
+## 4b. Liquidity (method 1.1.0, extended in 1.2.0)
 
 ADV20 is a **simple** 20-session average of traded value (close × 1,000 × volume) and of share volume, plus a count of
 volume-less sessions; it replaced the 20-session median in method 1.1.0 so that the Screener column, the Opportunity
 gate and the warnings all read one number. Bands (`institutional` / `tradeable` / `low` / `illiquid`) and every rule
 that consumes them — gate, confidence penalty, false-breakout damping of the volume factors — are specified in
 `docs/LIQUIDITY.md` and written into `method.liquidity` on each run.
+
+Method 1.2.0 layers the tiers and the hard gate on top of that, in this order: hysteresis → regime downgrade →
+critical/untradeable cap → **liquidity gate**. The gate caps a class and never lifts one, writes `class_before_gate`
+and `gate_reason`, and the Opportunities list additionally requires tier L1–L3. Measured on 2026-12-18 the gate capped
+63 classes and took bullish labels from 109 to 48; no L5, illiquid-band or floor-locked name carries a bullish label and
+none enters the top list (`tests/test_liquidity.py` asserts both on the live snapshot).
 
 ## 5. Confidence (0–100)
 
@@ -219,7 +231,7 @@ and show `OVERSOLD_BOUNCE` (that one is explicitly counter-trend).
 | `NEW_52W_HIGH` | New 52-week high | close above the highest close of the **previous** 252 sessions (a flat line is not a new high) |
 | `RS_LEADER` | Relative-strength leader | 50-session relative-strength percentile ≥ 90 and close > SMA200 |
 
-## 7. Risk warnings (22 codes)
+## 7. Risk warnings (29 codes)
 
 | Group | Codes |
 |---|---|
@@ -228,6 +240,7 @@ and show `OVERSOLD_BOUNCE` (that one is explicitly counter-trend).
 | Price action | `GAP_DOWN`, `FLOOR_HITS`, `LOSING_STREAK` |
 | Money flow | `DISTRIBUTION` |
 | Liquidity | `ILLIQUID`, `ZERO_VOLUME_DAYS`, `LOW_LIQUIDITY` (below 3.0 bn or 100k shares), `EXIT_RISK` (bearish/avoid below 0.5 bn) |
+| Liquidity (1.2.0) | `LIQUIDITY_DRYING_UP`, `VOLUME_CONCENTRATION`, `STALE_PRICE`, `WIDE_SPREAD`, `LIMIT_LOCKED_FLOOR`, `EXIT_DIFFICULT`, `MARKET_LIQUIDITY_DRY` |
 | Status | `HALTED`, `TRADING_STATUS` (declared, not evaluated) |
 | Earnings | `LOSS_MAKING`, `PROFIT_DECLINE`, `MARGIN_COMPRESSION` |
 | Balance sheet | `NEGATIVE_EQUITY`, `HIGH_LEVERAGE` |
@@ -348,8 +361,9 @@ mean-reversion conditions, not selling signals, and the UI does not pretend othe
 | `data/signals/changes.json` | new bullish, upgrades, downgrades, new critical warnings vs the previous session | small |
 | `data/signals/score_history.json` | 120 sessions of integer scores (−1 = not available) for the sparklines | small |
 | `data/signals/validation.json` | §9 metrics, status, limitations | small |
+| `data/liquidity/daily/<as_of>.json` | append-only daily liquidity snapshot: tier, median traded value, days to exit, liquidity score, spread, dead and stale sessions, concentration (columnar) | ~75 KB/session |
 
-All five are written through `store.write_if_changed` (atomic, NaN → null, sorted keys): a re-run with unchanged input
+All of them are written through `store.write_if_changed` (atomic, NaN → null, sorted keys): a re-run with unchanged input
 produces byte-identical files and therefore no commit. `as_of` is the only date in the payload; there are no
 timestamps, so the output never depends on when the job ran.
 
@@ -362,11 +376,18 @@ run (the site keeps working on yesterday's snapshot).
 
 ## 13. Open questions for the owner
 
-1. Confirm the ILLIQUID threshold (currently 1.0 bn VND ADV20, from the Phase 0 answer) and whether untradeable stocks
-   should be hidden entirely rather than capped at Neutral. The band edges (1 / 3 / 20 bn, 50k / 100k / 300k shares)
-   come from the brief; they are static constants and could be made percentile-of-market instead.
-2. Should `Signal Analysis` be limited to the HOSE/HNX universe? 805 UPCOM names are mostly untradeable and consume
+Answered in round 10 (tiers L1 ≥50 / L2 10–50 / L3 3–10 / L4 0.5–3 / L5 <0.5 bn, one set of lines for all three boards;
+liquid-only default on; the §6.3 daily snapshot approved; §9 deferred). Still open:
+
+1. **Trading costs.** Brokerage 15 bps per side and 10 bps sell tax are the 1.1.0 assumptions; the 1.2.0 impact term
+   (`0.1 × daily σ × √participation`) is new and unverified. `net_score` and the drawer are only as good as these
+   numbers — please confirm or replace them.
+2. **Position size and participation.** 1 bn VND at 10% is the current assumption; it decides `days_to_exit` and
+   therefore `EXIT_DIFFICULT` (97 names today).
+3. **`FORCED_SELLING_RISK` (§9 of the brief).** Designed, deliberately not shipped yet; it needs its own evidence.
+4. **§8 backtest upgrades** (liquidity-constrained portfolios, IC by tier, size controls, warnings as classifiers with
+   BH correction, calibration, the `validated` honesty switch) are **not implemented**. The daily snapshot now exists
+   so the tier history can be built forward; the historical series cannot be reconstructed from adjusted prices.
+5. Should `Signal Analysis` be limited to the HOSE/HNX universe? 805 UPCOM names are mostly untradeable and consume
    most of the "Neutral" bucket.
-3. Sector history and sector index mapping: is the current ICB-style classification acceptable for 2010–2015, where it
-   is applied retrospectively?
-4. Is the 20-session horizon the right headline for the validation badge, or should the page show all four horizons?
+6. Is the 20-session horizon the right headline for the validation badge, or should the page show all four horizons?

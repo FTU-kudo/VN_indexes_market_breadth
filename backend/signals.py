@@ -1011,6 +1011,38 @@ def apply_caps(classes: pd.DataFrame, cap: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out, index=classes.index, columns=classes.columns)
 
 
+def liquidity_gate_panel(classes: pd.DataFrame, tier: pd.Series, band: pd.Series,
+                         halted: pd.Series, locked: pd.Series) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
+    """Apply the method 1.2.0 hard liquidity gate to one row of classes.
+
+    Returns (gated classes, cap frame for `apply_caps`, per-symbol reason). L5 / illiquid band / halted / limit-locked
+    caps at Neutral; L4 caps at Bullish. A bearish or avoid name is returned unchanged by `L.gate`, so the gate can
+    never lift a class and never hides a thin name from the Risks list.
+    """
+    row = classes.to_numpy(dtype="int64")[0]
+    caps = np.full(len(row), -1, dtype="int64")
+    reasons: list[str | None] = [None] * len(row)
+    for i, sym in enumerate(classes.columns):
+        capped, reason = L.gate(int(row[i]), tier.get(sym), band.get(sym),
+                                halted=bool(halted.get(sym, False)), limit_locked=bool(locked.get(sym, False)))
+        if reason is not None:
+            caps[i] = capped
+            reasons[i] = reason
+    cap_frame = pd.DataFrame(caps.reshape(1, -1), index=classes.index, columns=classes.columns)
+    out = classes.copy()
+    out.iloc[0] = np.minimum(row, np.where(caps >= 0, caps, row))
+    return out, cap_frame, pd.Series(reasons, index=classes.columns, dtype="object")
+
+
+def merge_caps(*frames: pd.DataFrame) -> pd.DataFrame:
+    """Combine cap frames: -1 means "no cap", so the tightest real cap wins."""
+    out = frames[0].to_numpy(dtype="int64").copy()
+    for f in frames[1:]:
+        k = f.reindex(index=frames[0].index, columns=frames[0].columns).fillna(-1).to_numpy(dtype="int64")
+        out = np.where(out < 0, k, np.where(k < 0, out, np.minimum(out, k)))
+    return pd.DataFrame(out, index=frames[0].index, columns=frames[0].columns)
+
+
 def downgrade_for_regime(classes: pd.DataFrame, regime: pd.Series) -> pd.DataFrame:
     """In a risk-off market every bullish class moves down one level (strong bullish -> bullish, bullish -> neutral)."""
     off = (regime.reindex(classes.index) == "risk-off").to_numpy()
@@ -1048,6 +1080,26 @@ WARNING_SPECS: tuple[dict, ...] = (
     {"code": "EXIT_RISK", "group": "Liquidity", "severity": "warning",
      f"text": f"Bearish or avoid with ADV20 below {C.SIGNAL_EXIT_RISK_ADV_VND / 1e9:.1f} bn VND: a position cannot "
              f"be exited in size without moving the price."},
+    {"code": "LIQUIDITY_DRYING_UP", "group": "Liquidity", "severity": "warning",
+     f"text": f"Median traded value over the last {C.LIQ_WINDOW} sessions is below "
+             f"{C.LIQ_DRY_TREND:.0%} of the previous 120: the tape is thinning."},
+    {"code": "VOLUME_CONCENTRATION", "group": "Liquidity", "severity": "warning",
+     f"text": f"One session carried at least {C.LIQ_CONCENTRATION_WARN:.0%} of the volume in the last "
+             f"{C.LIQ_WINDOW} sessions: the liquidity is a single print, not a continuous market."},
+    {"code": "STALE_PRICE", "group": "Liquidity", "severity": "warning",
+     f"text": f"The close was unchanged on {C.LIQ_STALE_DAYS_WARN} or more of the last {C.LIQ_WINDOW} sessions: "
+             f"momentum and volatility are computed on non-trades."},
+    {"code": "WIDE_SPREAD", "group": "Liquidity", "severity": "info",
+     f"text": f"Estimated high-low spread is above {C.LIQ_WIDE_SPREAD_BPS:.0f} bps."},
+    {"code": "LIMIT_LOCKED_FLOOR", "group": "Liquidity", "severity": "warning",
+     f"text": f"Locked at the floor in the last {C.LIQ_LIMIT_LOCK_DAYS + 4} sessions: high equal to low, so a "
+             f"position could not be closed."},
+    {"code": "EXIT_DIFFICULT", "group": "Liquidity", "severity": "warning",
+     f"text": f"A {C.LIQ_POSITION_VND / 1e9:.1f} bn VND position needs more than {C.LIQ_EXIT_WARN_DAYS:.0f} sessions "
+             f"to exit at {C.LIQ_PARTICIPATION:.0%} of the daily traded value."},
+    {"code": "MARKET_LIQUIDITY_DRY", "group": "Liquidity", "severity": "warning",
+     f"text": f"Market-wide traded value is below the {C.LIQ_MARKET_THIN_PCT:.0f}th percentile of the last "
+             f"{C.LIQ_MARKET_WINDOW} sessions. Raised once for the market, not per stock."},
     {"code": "HALTED", "group": "Status", "severity": "critical",
      f"text": f"No price bar in the last {C.SIGNAL_HALTED_SESSIONS} sessions."},
     {"code": "TRADING_STATUS", "group": "Status", "severity": "critical",
@@ -1436,6 +1488,11 @@ def net_cost_return(gross: float, side: str = "roundtrip") -> float:
     return gross - bps / 10_000.0
 
 
+def S_CLASS_NAME(cap: int) -> str:
+    """Class name for a class index (used in the method block, e.g. the L4 cap -> "bullish")."""
+    return CLASSES[int(cap)] if 0 <= int(cap) < len(CLASSES) else ""
+
+
 def method_dict() -> dict:
     """The exact method block written into every output file (weights, thresholds, parameters)."""
     return {
@@ -1457,7 +1514,31 @@ def method_dict() -> dict:
                       "low_band_confidence": {"multiplier": C.SIGNAL_LOW_LIQ_CONF_MULT, "cap": C.SIGNAL_LOW_LIQ_CONF_CAP},
                       "false_breakout_guard": {"adv_vnd": C.SIGNAL_FBREAK_ADV_VND, "damp": C.SIGNAL_FBREAK_DAMP,
                                                "factors": ["volume_pressure", "obv_slope20"]},
-                      "exit_risk_adv_vnd": C.SIGNAL_EXIT_RISK_ADV_VND},
+                      "exit_risk_adv_vnd": C.SIGNAL_EXIT_RISK_ADV_VND,
+                      "tiers": {"basis": "20-session median traded value (VND), same lines on HOSE, HNX and UPCOM",
+                                "edges_vnd": {name: edge for name, edge in C.LIQ_TIER_EDGES_VND},
+                                "l5_below": C.LIQ_TIER_EDGES_VND[-1][1],
+                                "distribution": "docs/LIQUIDITY_SCAN.md (measured 2026-12-18 before the lines froze)"},
+                      "gate": {"block_to_neutral": {"tiers": list(C.LIQ_GATE_BLOCK_TIERS), "bands": ["illiquid"],
+                                                     "halted": True, "limit_locked": True},
+                               "cap_at_bullish": {t: S_CLASS_NAME(c) for t, c in C.LIQ_GATE_CAP_TIERS.items()},
+                               "note": "the gate caps a class and records class_before_gate + gate_reason; it never "
+                                       "lifts one, and the score is untouched"},
+                      "position": {"size_vnd": C.LIQ_POSITION_VND, "participation": C.LIQ_PARTICIPATION,
+                                    "impact_coef": C.LIQ_IMPACT_COEF,
+                                    "assumption": "ASSUMPTION - VERIFY: position size, participation cap and the sqrt "
+                                                    "impact coefficient are not exchange-published values"},
+                      "costs_assumed": {"brokerage_per_side_bps": C.SIGNAL_COST_BROKERAGE_BPS,
+                                         "sell_tax_bps": C.SIGNAL_COST_SELL_TAX_BPS,
+                                         "net_score": f"score - min({C.LIQ_SCORE_MAX_PENALTY:.0f}, "
+                                                        f"cost_bps / {C.LIQ_SCORE_BPS_PER_POINT:.0f}) points"},
+                      "market_regime": {"window": C.LIQ_MARKET_WINDOW, "thin_pct": C.LIQ_MARKET_THIN_PCT,
+                                         "ample_pct": C.LIQ_MARKET_AMPLE_PCT,
+                                         "states": ["ample", "normal", "thin"]},
+                      "warnings": ["ILLIQUID", "LOW_LIQUIDITY", "LIQUIDITY_DRYING_UP", "VOLUME_CONCENTRATION",
+                                    "STALE_PRICE", "WIDE_SPREAD", "LIMIT_LOCKED_FLOOR", "EXIT_DIFFICULT",
+                                    "MARKET_LIQUIDITY_DRY"],
+                      "liquidity_is_not_alpha": True},
         "eligibility": {"min_bars_full": C.SIGNAL_MIN_BARS_FULL, "min_bars_technical": C.SIGNAL_MIN_BARS_TECHNICAL,
                         "halted_sessions": C.SIGNAL_HALTED_SESSIONS},
         "price_limits": dict(C.SIGNAL_PRICE_LIMITS),
@@ -1477,8 +1558,16 @@ def method_dict() -> dict:
                   "Market capitalisation uses today's share count with adjusted prices (same convention as the "
                   "Valuation tab), so historical P/E and P/B are indicative before 2020.",
                   "A bearish class means avoid or reduce: there is no retail short selling in Vietnam.",
-                  "Liquidity is measured with a 20-session simple average of traded value and of share volume, not a "
-                  "median, so the Screener, the Opportunity gate and the warnings all read the same number.",
+                  "Liquidity is measured with a 20-session simple average of traded value and of share volume for the "
+                  "Screener column and the Opportunity gate; the 1.2.0 tier reads the 20-session MEDIAN, because "
+                  "inside one name the mean is 1.3x the median and 46x at p99 (docs/LIQUIDITY_SCAN.md).",
+                  "The 1.2.0 gate is a cap and never a lift: L5, an illiquid band, a halt or a floor lock caps the "
+                  "class at Neutral, L4 at Bullish, and the row keeps class_before_gate and gate_reason so the UI can "
+                  "show both numbers.",
+                  "Liquidity is information, not an alpha weight: no liquidity metric enters the composite score. "
+                  "net_score is a documented cost penalty for display and ranking, and it never changes a class.",
+                  "Position size (1 bn VND), participation (10%) and the square-root impact coefficient are "
+                  "ASSUMPTIONS - VERIFY; they feed days_to_exit, the costs and net_score only.",
                   "The score is not moved by liquidity: bands gate the Opportunities list, damp the two volume factors "
                   "when a volatility spike happens on a thin tape, and adjust confidence. A warning never silently "
                   "changes the class.",
