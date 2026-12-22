@@ -5,8 +5,9 @@ import { useEffect, useMemo, useState } from "react";
 import { getJSON } from "@/lib/data";
 import { CLASS_BADGE, CLASS_LABEL, LIQ_TIER_BADGE, SignalClass } from "@/lib/signals";
 import {
-  aggregateCell, classRows, coverageLine, HORIZONS, HORIZON_LABEL, LIST_LABEL, progressText, readableHorizons,
-  signPct, sincePicked, sortPicks, toneFor, totalRow, TrackedPick, TrackerDay, TrackerHorizon, TrackerOutcomes,
+  aggregateCell, classRows, coverageLine, HORIZONS, HORIZON_LABEL, LIST_LABEL, nextSort, progressText, readableHorizons,
+  signPct, sincePicked, sortHint, sortPicks, sortTracked, toneFor, totalRow, SORT_LABEL, TrackedPick, TrackerDay,
+  TrackerHorizon, TrackerOutcomes, TrackSort, TrackSortKey, SortDir,
 } from "@/lib/tracker";
 
 const RECENT_DAYS = 5;      // the per-pick table reads the last few journal days, not the whole history
@@ -24,6 +25,8 @@ export default function TrackRecord({ outcomes, current }: {
   current: Map<string, number | null>;
 }) {
   const [horizon, setHorizon] = useState<TrackerHorizon>("1w");
+  // null = the reading order (newest session, Opportunities first, best score first). A click on a header sets a sort.
+  const [sort, setSort] = useState<TrackSort | null>(null);
   const [picks, setPicks] = useState<TrackedPick[]>([]);
   const days = useMemo(() => (outcomes?.days ?? []).slice(-RECENT_DAYS), [outcomes]);
   const key = days.join(",");
@@ -52,7 +55,35 @@ export default function TrackRecord({ outcomes, current }: {
   const minSample = outcomes.min_sample ?? 30;
   const readable = readableHorizons(outcomes.coverage.opportunities, minSample);
   const lists = Object.keys(LIST_LABEL).filter((l) => outcomes.coverage[l]);
-  const rows = picks.slice(0, MAX_ROWS);
+  // Sort the whole set, then cap: the cap must not decide which rows a sort can reach.
+  const ordered = sort ? sortTracked(picks, sort.key, sort.dir, current) : picks;
+  const rows = ordered.slice(0, MAX_ROWS);
+
+  /** A sortable header. Unmeasured picks sink to the bottom in both directions (see `sortValue`). */
+  const th = (k: TrackSortKey, label: string, right = false) => {
+    const dir: SortDir | null = sort?.key === k ? sort.dir : null;
+    return (
+      <th
+        key={k}
+        className={right ? "text-right" : ""}
+        aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : "none"}
+        title={sortHint(k, outcomes.benchmark)}
+      >
+        <button
+          type="button"
+          onClick={() => setSort(nextSort(sort, k))}
+          className={`inline-flex w-full items-center gap-0.5 font-semibold transition ${
+            right ? "justify-end" : "justify-start"
+          } ${dir ? "text-fuchsia-600 dark:text-fuchsia-400" : "text-slate-400 hover:text-slate-200"}`}
+        >
+          <span>{label}</span>
+          <span className={`text-[9px] ${dir ? "opacity-100" : "opacity-40"}`} aria-hidden>
+            {dir === "asc" ? "▲" : dir === "desc" ? "▼" : "↕"}
+          </span>
+        </button>
+      </th>
+    );
+  };
 
   return (
     <section id="track-record" className="scroll-mt-20 rounded-xl border border-slate-800 bg-slate-900 shadow-sm">
@@ -150,22 +181,31 @@ export default function TrackRecord({ outcomes, current }: {
           <h3 className="font-bold text-slate-200">Tracked stocks</h3>
           <span className="text-slate-500">
             {days.length} most recent session{days.length === 1 ? "" : "s"}
-            {picks.length > MAX_ROWS ? ` · showing the first ${MAX_ROWS} of ${picks.length}` : ` · ${picks.length} pick${picks.length === 1 ? "" : "s"}`}
+            {picks.length > MAX_ROWS ? ` · ${picks.length} picks, showing ${MAX_ROWS}` : ` · ${picks.length} pick${picks.length === 1 ? "" : "s"}`}
+            {sort ? ` · sorted by ${SORT_LABEL[sort.key]} ${sort.dir === "asc" ? "↑" : "↓"}` : null}
           </span>
+          {sort ? (
+            <button
+              type="button"
+              onClick={() => setSort(null)}
+              className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-slate-500"
+              title="Back to the reading order: newest session first, Opportunities before Strong bullish, then by score"
+            >
+              default order
+            </button>
+          ) : null}
         </div>
         <div className="max-h-[24rem] overflow-auto">
           <table className="w-full text-xs">
             <thead className="[&_th]:sticky [&_th]:top-0 [&_th]:bg-slate-900">
               <tr>
-                <th>Symbol</th><th>List</th><th>Picked</th><th className="text-right">Entry</th><th className="text-right">Now</th>
-                <th className="text-right" title="Change since the pick was published, before costs and without the index leg. Not a horizon.">
-                  Since picked
-                </th>
-                {HORIZONS.map((h) => (
-                  <th key={h} className="text-right" title={`${HORIZON_LABEL[h]} = ${outcomes.horizons[h]} sessions; shows excess over the index once the window is complete`}>
-                    {h}
-                  </th>
-                ))}
+                {th("symbol", "Symbol")}
+                {th("list", "List")}
+                {th("picked", "Picked")}
+                {th("entry", "Entry", true)}
+                {th("now", "Now", true)}
+                {th("since", "Since picked", true)}
+                {HORIZONS.map((h) => th(h, h, true))}
               </tr>
             </thead>
             <tbody>

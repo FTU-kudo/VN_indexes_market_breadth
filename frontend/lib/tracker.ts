@@ -185,16 +185,109 @@ export function sincePicked(pick: TrackedPick, current: number | null | undefine
   return current / pick.entry_close - 1;
 }
 
-/** Newest first, Opportunities before Strong bullish, then by score — the order the record is read in. */
-export function sortPicks(picks: TrackedPick[]): TrackedPick[] {
-  const order = Object.keys(LIST_LABEL);
-  return [...picks].sort(
-    (a, b) =>
-      b.entry_date.localeCompare(a.entry_date) ||
-      (order.indexOf(a.list) - order.indexOf(b.list)) ||
-      (b.score ?? -1) - (a.score ?? -1) ||
-      a.symbol.localeCompare(b.symbol),
+export type TrackSortKey = "symbol" | "list" | "picked" | "entry" | "now" | "since" | TrackerHorizon;
+export type SortDir = "asc" | "desc";
+export type TrackSort = { key: TrackSortKey; dir: SortDir };
+
+/** The direction a column starts in when it is first clicked: A→Z and list order for text, biggest/newest first for numbers. */
+export const SORT_START: Record<TrackSortKey, SortDir> = {
+  symbol: "asc", list: "asc", picked: "desc", entry: "desc", now: "desc", since: "desc",
+  "1w": "desc", "1m": "desc", "3m": "desc", "1y": "desc",
+};
+
+export const SORT_LABEL: Record<TrackSortKey, string> = {
+  symbol: "Symbol", list: "List", picked: "Picked", entry: "Entry", now: "Now", since: "Since picked",
+  "1w": "1w", "1m": "1m", "3m": "3m", "1y": "1y",
+};
+
+const LIST_ORDER = Object.keys(LIST_LABEL);
+
+/** The default reading order: newest session first, Opportunities before Strong bullish, then by score. */
+export function defaultOrder(a: TrackedPick, b: TrackedPick): number {
+  return (
+    b.entry_date.localeCompare(a.entry_date) ||
+    LIST_ORDER.indexOf(a.list) - LIST_ORDER.indexOf(b.list) ||
+    (b.score ?? -1) - (a.score ?? -1) ||
+    a.symbol.localeCompare(b.symbol)
   );
+}
+
+export function sortPicks(picks: TrackedPick[]): TrackedPick[] {
+  return [...picks].sort(defaultOrder);
+}
+
+/**
+ * The value a column sorts on. `null` means "not measurable yet", and it always sorts **last** in both directions:
+ * a pick whose 1-month window is still filling is not the worst performer, it is simply unknown. That is the same rule
+ * the aggregate cells follow when they refuse to print a hit rate.
+ */
+export function sortValue(p: TrackedPick, key: TrackSortKey, current: Map<string, number | null>): number | string | null {
+  switch (key) {
+    case "symbol":
+      return p.symbol;
+    case "list":
+      return LIST_ORDER.indexOf(p.list);
+    case "picked":
+      return p.entry_date;
+    case "entry":
+      return p.entry_close;
+    case "now":
+      return current.get(p.symbol) ?? null;
+    case "since":
+      return sincePicked(p, current.get(p.symbol) ?? null);
+    default: {
+      const o = p.horizons[key];
+      return o && o.state === "ok" && o.excess !== null ? o.excess : null;
+    }
+  }
+}
+
+/** Click a column: same column flips direction, a new column starts in its natural direction. */
+export function nextSort(current: TrackSort | null, key: TrackSortKey): TrackSort {
+  if (current && current.key === key) return { key, dir: current.dir === "asc" ? "desc" : "asc" };
+  return { key, dir: SORT_START[key] };
+}
+
+export function sortTracked(
+  picks: TrackedPick[],
+  key: TrackSortKey,
+  dir: SortDir,
+  current: Map<string, number | null>,
+): TrackedPick[] {
+  const sign = dir === "asc" ? 1 : -1;
+  return [...picks].sort((a, b) => {
+    const va = sortValue(a, key, current);
+    const vb = sortValue(b, key, current);
+    if (va === null && vb === null) return defaultOrder(a, b);   // unknown picks keep the reading order
+    if (va === null) return 1;                                    // ... and stay at the bottom
+    if (vb === null) return -1;
+    const c = typeof va === "string" || typeof vb === "string"
+      ? String(va).localeCompare(String(vb))
+      : (va as number) - (vb as number);
+    return c * sign || defaultOrder(a, b);                        // ties never shuffle between renders
+  });
+}
+
+/** Tooltip for a sortable header — the horizon columns explain why unmeasured picks sink. */
+export function sortHint(key: TrackSortKey, benchmark: string): string {
+  if ((HORIZONS as string[]).includes(key)) {
+    return `Sort by excess over ${benchmark} once the window is complete. Picks still filling, without a bar or with a ` +
+      `stale print have no value yet and always go last.`;
+  }
+  switch (key) {
+    case "since":
+      return "Sort by the live mark since the pick was published (before costs, without the index leg). Picks with no " +
+        "current price go last.";
+    case "list":
+      return "Sort by list: Opportunities first, then Strong bullish.";
+    case "picked":
+      return "Sort by the session the pick was published on.";
+    case "entry":
+    case "now":
+      return "Sort by price. Picks with no price go last.";
+    default:
+      return "Sort by symbol.";
+  }
 }
 
 /** How many of the four columns can be read at all today. */

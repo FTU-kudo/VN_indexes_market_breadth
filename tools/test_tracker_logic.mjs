@@ -118,6 +118,101 @@ eq(T.readableHorizons({ sessions: 3, first_date: null, last_date: null, picks: 9
   evaluated: { "1w": 31, "1m": 0, "3m": 0, "1y": 0 } }, 30).join(","), "1w");
 eq(T.readableHorizons(undefined, 30).length, 0);
 
+// ---------------------------------------------------------------------------------------------- sorting
+const OK = (x) => ({ state: "ok", sessions: 5, excess: x, return: x, return_net: x, bench_return: 0, excess_net: x,
+  max_adverse: -0.01, exit_date: "2026-12-30", exit_close: 10, sessions_elapsed: 5, reason: null, last_bar: null,
+  sessions_since_last_bar: null });
+const PEND = (sessions) => ({ state: "pending", sessions, excess: null, return: null, return_net: null, bench_return: null,
+  excess_net: null, max_adverse: null, exit_date: null, exit_close: null, sessions_elapsed: 1, reason: null, last_bar: null,
+  sessions_since_last_bar: null });
+const NOBAR = { state: "no_bar", sessions: 5, excess: null, return: null, return_net: null, bench_return: null,
+  excess_net: null, max_adverse: null, exit_date: null, exit_close: null, sessions_elapsed: 5, reason: "no_bar_at_horizon",
+  last_bar: "2026-12-22", sessions_since_last_bar: 3 };
+
+const mk = (symbol, over = {}) => ({
+  symbol, list: "opportunities", entry_date: "2026-12-21", entry_close: 10, score: 70, as_of: "2026-12-21",
+  signal: "bullish", liq_tier: "L2", net_score: 65, method_version: "1.2.0", recorded: "published",
+  stored_entry_close: 10, basis_drift: false, cost_bps: 30, bench_entry: 1600,
+  horizons: { "1w": OK(0.02), "1m": PEND(20), "3m": PEND(60), "1y": PEND(250) },
+  ...over,
+});
+const book = [
+  mk("ZZZ", { entry_close: 10 }),                                     // now 11 -> +10%
+  mk("AAA", { entry_close: 12.5 }),                                   // now 11 -> -12%
+  mk("MID", { entry_close: null }),                                   // no entry price
+  mk("EAR", { entry_date: "2026-12-18" }),
+  mk("STR", { list: "strong", score: 90 }),
+];
+const closes = new Map([["ZZZ", 11], ["AAA", 11], ["MID", 13]]);
+const names = (rows) => rows.map((r) => r.symbol);
+const sym = (rows) => names(rows).join(",");
+const by = (key, dir) => sym(T.sortTracked(book, key, dir, closes));
+
+eq(by("symbol", "asc"), "AAA,EAR,MID,STR,ZZZ");
+eq(by("symbol", "desc"), "ZZZ,STR,MID,EAR,AAA");
+eq(names(T.sortTracked(book, "list", "asc", closes)).pop(), "STR", "list order: Opportunities before Strong bullish");
+eq(names(T.sortTracked(book, "list", "desc", closes))[0], "STR", "list desc starts with Strong bullish");
+eq(names(T.sortTracked(book, "picked", "desc", closes)).indexOf("EAR"), 4, "newest session first when sorting by date desc");
+eq(names(T.sortTracked(book, "picked", "asc", closes))[0], "EAR");
+eq(by("entry", "desc"), "AAA,ZZZ,STR,EAR,MID",
+  "a pick with no entry price sinks to the bottom; the three at 10.00 keep the reading order");
+eq(by("entry", "asc"), "ZZZ,STR,EAR,AAA,MID", "... and stays at the bottom when the direction flips");
+eq(names(T.sortTracked(book, "now", "desc", closes))[0], "MID", "MID has a live price (13) even though its entry price is missing");
+eq(names(T.sortTracked(book, "now", "asc", closes)).slice(-2).sort().join(","), "EAR,STR",
+  "picks with no live price are last in both directions");
+
+// Since picked: ZZZ +10 %, AAA -12 %, and three with nothing to compute (no entry price or no live price)
+eq(names(T.sortTracked(book, "since", "desc", closes))[0], "ZZZ", "the biggest live mark leads");
+eq(names(T.sortTracked(book, "since", "desc", closes))[1], "AAA", "-12 % is second, not pushed to the bottom");
+eq(names(T.sortTracked(book, "since", "asc", closes))[0], "AAA", "ascending puts the worst first");
+eq(names(T.sortTracked(book, "since", "asc", closes)).slice(2).sort().join(","), "EAR,MID,STR",
+  "the three without a live mark are last when ascending ...");
+eq(names(T.sortTracked(book, "since", "desc", closes)).slice(2).sort().join(","), "EAR,MID,STR",
+  "... and last when descending");
+
+// The horizon columns: measured first, pending / no-bar last in BOTH directions
+const withStates = [
+  mk("LOSS", { horizons: { "1w": OK(-0.05), "1m": PEND(20), "3m": PEND(60), "1y": PEND(250) } }),
+  mk("WIN", { horizons: { "1w": OK(0.08), "1m": PEND(20), "3m": PEND(60), "1y": PEND(250) } }),
+  mk("PEND", { horizons: { "1w": PEND(5), "1m": PEND(20), "3m": PEND(60), "1y": PEND(250) } }),
+  mk("GONE", { horizons: { "1w": NOBAR, "1m": PEND(20), "3m": PEND(60), "1y": PEND(250) } }),
+];
+const h1 = names(T.sortTracked(withStates, "1w", "desc", closes));
+eq(h1.slice(0, 2).join(","), "WIN,LOSS", "descending: the best excess first");
+ok(h1.slice(2).includes("PEND") && h1.slice(2).includes("GONE"), "unmeasured picks come after the measured ones");
+const h2 = names(T.sortTracked(withStates, "1w", "asc", closes));
+eq(h2.slice(0, 2).join(","), "LOSS,WIN");
+ok(h2.slice(2).includes("PEND") && h2.slice(2).includes("GONE"), "and they are still last when the direction flips");
+eq(names(T.sortTracked(withStates, "1m", "desc", closes)).length, 4, "a horizon with no measured pick is still a valid sort");
+eq(names(T.sortTracked(withStates, "1m", "desc", closes)).join(","), "GONE,LOSS,PEND,WIN",
+  "with nothing measured the tiebreaker decides - same day, list and score, so by symbol, never randomly");
+
+// Ties never reshuffle: the default reading order breaks them
+const tie = [mk("B1", { entry_date: "2026-12-18" }), mk("A1", { entry_date: "2026-12-21" })];
+eq(sym(T.sortTracked(tie, "1w", "desc", closes)), "A1,B1", "equal excess -> newest session first, as in the default order");
+eq(sym(T.sortPicks(tie)), "A1,B1", "the default order is the tiebreaker itself");
+
+// Clicking: same column flips, a new column starts in its natural direction
+eq(T.nextSort(null, "symbol").dir, "asc");
+eq(T.nextSort(null, "since").dir, "desc");
+eq(T.nextSort({ key: "symbol", dir: "asc" }, "symbol").dir, "desc");
+eq(T.nextSort({ key: "symbol", dir: "desc" }, "1m").dir, "desc");
+eq(T.nextSort({ key: "1m", dir: "desc" }, "1m").dir, "asc");
+for (const k of ["symbol", "list", "picked", "entry", "now", "since", ...T.HORIZONS]) {
+  ok(typeof T.SORT_LABEL[k] === "string" && T.SORT_START[k], `sort key ${k} has a label and a start direction`);
+  ok(T.sortHint(k, "VNINDEX").length > 10, `sort key ${k} explains itself`);
+}
+ok(T.sortHint("1m", "VNINDEX").includes("always go last"), "the horizon hint states the unmeasured rule");
+ok(T.sortHint("since", "VNINDEX").includes("go last"), "the live-mark hint states the missing-price rule");
+
+// The table caps rows AFTER sorting, so a sort can reach the tail of the list
+const many = Array.from({ length: 80 }, (_, i) => mk(`S${String(i).padStart(2, "0")}`,
+  { horizons: { "1w": OK(i / 1000), "1m": PEND(20), "3m": PEND(60), "1y": PEND(250) } }));
+const ranked = T.sortTracked(many, "1w", "desc", closes).slice(0, 60);
+eq(ranked.length, 60);
+eq(ranked[0].symbol, "S79", "the first row is the best excess, not the newest pick");
+ok(!ranked.some((r) => r.symbol === "S00"), "the weakest pick is outside the first 60 - proof the cap follows the sort");
+
 // ---------------------------------------------------------------------------------------------- the real file, if present
 try {
   const real = JSON.parse(readFileSync(new URL("../data/tracker/outcomes.json", import.meta.url), "utf8"));
