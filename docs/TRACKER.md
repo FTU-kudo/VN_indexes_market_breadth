@@ -149,6 +149,13 @@ one-line note — so an empty deployment never looks broken.
   a horizon*: no costs, no index leg), and one column per horizon holding the excess once the window is complete and
   `sessions so far / needed` until then. `adjusted` marks a pick whose stored entry price moved (basis drift),
   `reconstructed` marks backfill rows.
+- **Sorting**: every column of the tracked-stocks table is a sort, `Symbol`, `List`, `Picked`, `Entry`, `Now`,
+  `Since picked` and the four horizons. A first click uses the column's natural direction (A→Z, list order, newest
+  date, biggest number), a second click flips it, and a `default order` button returns to the reading order (newest
+  session, Opportunities before Strong bullish, best score). Two rules make it honest: a pick that cannot be measured
+  (`pending`, `no_bar`, `stale`, no live price) sorts **last in both directions** — it is unknown, not the worst — and
+  ties fall back to the reading order so rows never shuffle between renders. The 60-row cap is applied *after* the
+  sort, so sorting can reach the tail of the table.
 - Tooltips carry the rest of the per-pick detail: exit date and close, gross return, index return, excess, worst close
   in the window, and the round-trip cost frozen at entry. **Not built yet:** the standalone drawer and the
   warning/liquidity facts per pick — they are in the journal, the card just does not open them yet.
@@ -213,7 +220,8 @@ horizon alignment on the trading calendar, the frozen entry price, `no_bar` hand
 | 23 tests: session alignment, missing bars, pending, `no_bar`, `stale`, no entry bar, frozen benchmark, costs, max adverse, basis drift, no-look-ahead (truncated history gives the same outcome), minimum sample, published≠reconstructed, coverage, write-once journal, end-to-end rebuild | `tests/test_tracker.py` |
 | Data check: journal says what date it is, has a benchmark level, and every pick has a frozen entry price; group counts add up | `tools/check_data.py::check_tracker` |
 | The card: horizon switcher, per-class rows with `n`, a coverage line, the tracked-stock table with the live mark and the four horizon columns | `frontend/components/signals/TrackRecord.tsx`, `frontend/lib/tracker.ts` |
-| 1,361 node checks on the wording and the rules, including the real `data/tracker/*.json` shapes | `tools/test_tracker_logic.mjs` |
+| 1,414 node checks on the wording, the sorting rules and the real `data/tracker/*.json` shapes | `tools/test_tracker_logic.mjs` |
+| Column sorting on the tracked-stocks table, unknown values last in both directions | `frontend/lib/tracker.ts::sortTracked` |
 
 Not built yet: the `shadow` and `risks` lists (phase 2), the `reconstructed` backfill (phase 3), the per-pick drawer
 (phase 4, the table covers it for now), tier/regime splits (phase 5). Nor is there an erratum mechanism yet:
