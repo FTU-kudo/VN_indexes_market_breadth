@@ -230,6 +230,92 @@ def test_coverage_so_an_empty_column_is_never_mistaken_for_a_good_one():
     assert cov["evaluated"]["1w"] == 1                      # only the measured pick counts as evaluated
 
 
+# ----------------------------------------------------------------------------------------------- positions
+def ep_pick(symbol, day, close=10.0, list_="opportunities", signal="bullish", score=70.0, **over):
+    return {"list": list_, "as_of": day, "symbol": symbol, "signal": signal, "liq_tier": "L2", "score": score,
+            "method_version": "1.2.0", "recorded": "published", "entry_date": day, "entry_close": close,
+            "stored_entry_close": close, "basis_drift": False, "cost_bps": 40.0,
+            "horizons": {h: {"state": "pending", "sessions": n, "excess": None} for h, n in C.TRACKER_HORIZONS.items()},
+            **over}
+
+
+CAL = pd.bdate_range("2026-12-01", periods=30)
+D = [d.strftime("%Y-%m-%d") for d in CAL[:8]]
+FLAT_BENCH = pd.Series([1000.0] * 30, index=CAL)
+
+
+def book(**days):
+    """book(d1=["ABC"], d2=["ABC"]) -> {day: [picks]} with the synthetic calendar dates in order."""
+    out = {}
+    for i, (key, symbols) in enumerate(sorted(days.items())):
+        out[D[i]] = [ep_pick(s, D[i]) for s in symbols]
+    return out
+
+
+def test_a_repeat_pick_is_the_same_position_not_a_new_one():
+    eps = T.episodes(book(d1=["ABC"], d2=["ABC"], d3=["ABC"]), CAL, FLAT_BENCH)
+    assert len(eps) == 1
+    e = eps[0]
+    assert e["symbol"] == "ABC" and e["episode_number"] == 1
+    assert e["entry_date"] == D[0] and e["sessions_listed"] == 3 and e["name_days"] == 3
+    assert e["last_listed"] == D[2] and e["status"] == "open" and e["exit_date"] is None
+
+
+def test_absence_closes_it_and_a_return_opens_a_numbered_episode():
+    days = book(d1=["ABC"], d2=["ABC"], d3=[], d4=["ABC"])
+    days[D[3]] = [ep_pick("ABC", D[3], close=11.0)]
+    eps = T.episodes(days, CAL, FLAT_BENCH)
+    assert [e["episode_number"] for e in eps] == [2, 1]          # newest first
+    first, second = eps[1], eps[0]
+    assert first["status"] == "closed" and first["exit_reason"] == "left_list"
+    assert first["exit_date"] == D[1] and first["exit_close"] == 10.0
+    assert second["entry_date"] == D[3] and second["entry_close"] == 11.0
+    assert second["previous"]["id"] == first["id"] and second["re_pick_after"] == 2
+
+
+def test_a_journal_day_that_does_not_exist_closes_nothing():
+    # ABC on d1 and d4 with d2/d3 missing: no journal day saw it absent, so the position stays open.
+    eps = T.episodes({D[0]: [ep_pick("ABC", D[0])], D[3]: [ep_pick("ABC", D[3])]}, CAL, FLAT_BENCH)
+    assert len(eps) == 1 and eps[0]["sessions_listed"] == 2 and eps[0]["status"] == "open"
+    # ... but a real next day without it does close it, at the last listed day's close.
+    eps = T.episodes({D[0]: [ep_pick("ABC", D[0])], D[3]: []}, CAL, FLAT_BENCH)
+    assert eps[0]["status"] == "closed" and eps[0]["exit_date"] == D[0]
+
+
+def test_one_stock_on_two_lists_is_one_position():
+    day = [ep_pick("ABC", D[0], list_="opportunities"), ep_pick("ABC", D[0], list_="strong", signal="strong_bullish")]
+    eps = T.episodes({D[0]: day}, CAL, FLAT_BENCH)
+    assert len(eps) == 1
+    assert eps[0]["name_days"] == 2 and eps[0]["sessions_listed"] == 1
+    assert eps[0]["lists"] == ["opportunities", "strong"] and eps[0]["entry_list"] == "opportunities"
+    assert eps[0]["entry_signal"] == "bullish", "the headline list supplies the entry facts"
+
+
+def test_the_exit_uses_frozen_closes_and_the_index_level():
+    days = {D[0]: [ep_pick("ABC", D[0], close=10.0)], D[1]: [ep_pick("ABC", D[1], close=9.0)], D[2]: []}
+    e = T.episodes(days, CAL, FLAT_BENCH)[0]
+    assert e["status"] == "closed" and e["exit_close"] == 9.0 and e["sessions_held"] == 1
+    assert e["exit_return"] == pytest.approx(-0.1, abs=1e-9)
+    assert e["exit_excess"] == pytest.approx(-0.1, abs=1e-9)     # flat benchmark, so excess = return
+
+
+def test_closed_positions_are_reported_not_removed():
+    days = book(d1=["ABC", "XYZ"], d2=["ABC"])
+    payload = T.episodes_payload(T.episodes(days, CAL, FLAT_BENCH), as_of=D[1])
+    assert payload["counts"] == {"episodes": 2, "open": 1, "closed": 1, "re_picks": 0,
+                                 "name_days": 3, "listed_sessions": 3}
+    assert {e["symbol"] for e in payload["episodes"]} == {"ABC", "XYZ"}, "a dropped name keeps its row"
+    assert payload["as_of"] == D[1] and payload["benchmark"] == C.BENCHMARK
+
+
+def test_episode_horizons_start_at_the_first_pick():
+    first = ep_pick("ABC", D[0])
+    first["horizons"] = {h: {"state": "ok", "sessions": n, "excess": 0.01} for h, n in C.TRACKER_HORIZONS.items()}
+    later = ep_pick("ABC", D[2])
+    eps = T.episodes({D[0]: [first], D[1]: [ep_pick("ABC", D[1])], D[2]: [later]}, CAL, FLAT_BENCH)
+    assert eps[0]["horizons"] == first["horizons"], "the 5/20/60/250 clocks start when the stock first appeared"
+
+
 # --------------------------------------------------------------------------------------------------------- I/O
 def write_prices(root, kind, symbol, close: pd.Series):
     d = root / "prices" / kind / symbol

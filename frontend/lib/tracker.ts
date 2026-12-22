@@ -95,6 +95,50 @@ export type TrackerOutcomes = {
 
 export type TrackerDay = { as_of: string; picks: TrackedPick[] };
 
+/**
+ * One position: a stock's continuous spell on the published lists. Derived in `backend/tracker.py::episodes` from the
+ * same name-days as `picks/`, so a name that stays on the list for three weeks is one row here and 15 rows there.
+ */
+export type Episode = {
+  id: string;
+  symbol: string;
+  episode_number: number;
+  entry_list: string;
+  lists: string[];
+  entry_date: string;
+  entry_close: number | null;
+  entry_signal: string | null;
+  entry_score: number | null;
+  liq_tier: string | null;
+  cost_bps: number | null;
+  method_version: string;
+  recorded: "published" | "reconstructed";
+  basis_drift: boolean | null;
+  sessions_listed: number;
+  name_days: number;
+  first_listed: string;
+  last_listed: string;
+  last_close: number | null;
+  status: "open" | "closed";
+  exit_reason: string | null;
+  exit_date: string | null;
+  exit_close: number | null;
+  exit_return: number | null;
+  exit_excess: number | null;
+  sessions_held: number | null;
+  re_pick_after: number | null;
+  previous: { id: string; exit_date: string; exit_reason: string; exit_return: number | null } | null;
+  horizons: Record<TrackerHorizon, TrackerOutcome>;
+};
+
+export type EpisodesFile = {
+  as_of: string;
+  benchmark: string;
+  horizons: Record<TrackerHorizon, number>;
+  counts: { episodes: number; open: number; closed: number; re_picks: number; name_days: number; listed_sessions: number };
+  episodes: Episode[];
+};
+
 export const HORIZONS: TrackerHorizon[] = ["1w", "1m", "3m", "1y"];
 export const HORIZON_LABEL: Record<TrackerHorizon, string> = { "1w": "1 week", "1m": "1 month", "3m": "3 months", "1y": "1 year" };
 export const LIST_LABEL: Record<string, string> = { opportunities: "Opportunities", strong: "Strong bullish", shadow: "Gate-capped", risks: "Risks" };
@@ -180,9 +224,59 @@ export function progressText(o: TrackerOutcome | undefined): string {
 }
 
 /** Change since the pick was published, from the live snapshot. Not a horizon: no costs, no index leg. */
-export function sincePicked(pick: TrackedPick, current: number | null | undefined): number | null {
+export function sincePicked(pick: { entry_close: number | null }, current: number | null | undefined): number | null {
   if (pick.entry_close === null || current === null || current === undefined || pick.entry_close === 0) return null;
   return current / pick.entry_close - 1;
+}
+
+/** Everything a column needs to sort on, whether it came from a name-day or from a position. */
+export type Sortable = {
+  symbol: string;
+  list: string;
+  entry_date: string;
+  entry_close: number | null;
+  score: number | null;
+  horizons: Record<TrackerHorizon, TrackerOutcome>;
+};
+
+export type TrackRow = Sortable & { pick?: TrackedPick; episode?: Episode };
+
+/** A name-day as a table row: the pick's own entry price and its own 5/20/60/250 clocks. */
+export const pickRow = (p: TrackedPick): TrackRow => ({
+  symbol: p.symbol, list: p.list, entry_date: p.entry_date, entry_close: p.entry_close, score: p.score,
+  horizons: p.horizons, pick: p,
+});
+
+/** A position as a table row: the *first* pick's entry price and clocks, so the header dates stay trustworthy. */
+export const episodeRow = (e: Episode): TrackRow => ({
+  symbol: e.symbol, list: e.entry_list, entry_date: e.entry_date, entry_close: e.entry_close, score: e.entry_score,
+  horizons: e.horizons, episode: e,
+});
+
+/** "open · 3 sessions" / "closed · left the list · −1.7 %" — the position's state, never a silent disappearance. */
+export function positionStatus(e: Episode): { text: string; title: string } {
+  const n = `${e.sessions_listed} session${e.sessions_listed === 1 ? "" : "s"}`;
+  if (e.status === "open") {
+    return { text: `open · ${n}`, title: `Listed on ${n} so far (${e.first_listed} → ${e.last_listed}). It stays open until the tab stops listing it.` };
+  }
+  const why = e.exit_reason === "left_list" ? "left the list" : (e.exit_reason ?? "closed");
+  const at = e.exit_date ? ` on ${e.exit_date}` : "";
+  return {
+    text: `closed · ${why}`,
+    title: `Held ${n}, ${why}${at} at ${e.exit_close ?? "–"}. Close-to-close on the frozen prices: ${signPct(e.exit_return, 1)}`
+      + (e.exit_excess === null ? "" : `, ${signPct(e.exit_excess, 1)} vs the index`) + " (no cost applied).",
+  };
+}
+
+/** "#2 re-pick" with the first episode's ending in the tooltip; null for a first appearance. */
+export function rePickText(e: Episode): { text: string; title: string } | null {
+  if (e.episode_number <= 1 || !e.previous) return null;
+  const gap = e.re_pick_after === null ? "" : ` after ${e.re_pick_after} session${e.re_pick_after === 1 ? "" : "s"}`;
+  return {
+    text: `#${e.episode_number} re-pick`,
+    title: `Picked, dropped and picked again${gap}. The first episode ended ${e.previous.exit_date} `
+      + `(${e.previous.exit_reason === "left_list" ? "left the list" : e.previous.exit_reason}) at ${signPct(e.previous.exit_return, 1)}.`,
+  };
 }
 
 export type TrackSortKey = "symbol" | "list" | "picked" | "entry" | "now" | "since" | TrackerHorizon;
@@ -203,7 +297,7 @@ export const SORT_LABEL: Record<TrackSortKey, string> = {
 const LIST_ORDER = Object.keys(LIST_LABEL);
 
 /** The default reading order: newest session first, Opportunities before Strong bullish, then by score. */
-export function defaultOrder(a: TrackedPick, b: TrackedPick): number {
+export function defaultOrder(a: Sortable, b: Sortable): number {
   return (
     b.entry_date.localeCompare(a.entry_date) ||
     LIST_ORDER.indexOf(a.list) - LIST_ORDER.indexOf(b.list) ||
@@ -221,7 +315,7 @@ export function sortPicks(picks: TrackedPick[]): TrackedPick[] {
  * a pick whose 1-month window is still filling is not the worst performer, it is simply unknown. That is the same rule
  * the aggregate cells follow when they refuse to print a hit rate.
  */
-export function sortValue(p: TrackedPick, key: TrackSortKey, current: Map<string, number | null>): number | string | null {
+export function sortValue(p: Sortable, key: TrackSortKey, current: Map<string, number | null>): number | string | null {
   switch (key) {
     case "symbol":
       return p.symbol;
@@ -248,14 +342,14 @@ export function nextSort(current: TrackSort | null, key: TrackSortKey): TrackSor
   return { key, dir: SORT_START[key] };
 }
 
-export function sortTracked(
-  picks: TrackedPick[],
+export function sortTracked<T extends Sortable>(
+  rows: T[],
   key: TrackSortKey,
   dir: SortDir,
   current: Map<string, number | null>,
-): TrackedPick[] {
+): T[] {
   const sign = dir === "asc" ? 1 : -1;
-  return [...picks].sort((a, b) => {
+  return [...rows].sort((a, b) => {
     const va = sortValue(a, key, current);
     const vb = sortValue(b, key, current);
     if (va === null && vb === null) return defaultOrder(a, b);   // unknown picks keep the reading order

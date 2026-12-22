@@ -95,7 +95,9 @@ Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the 
   window, with `pending` / `ok` / `no_bar` / `stale` counted separately and `insufficient` under 30 evaluated picks.
   This is an audit trail of what was published, not the backtest above (different question, different numbers). The
   Signals tab renders it as a **Track record** card (horizon switcher, one row per class, and the tracked stocks with
-  their entry price, live mark and per-horizon excess).
+  their entry price, live mark and per-horizon excess). The table opens as **positions** — one row per stock per
+  continuous spell on the list, so a name that stays for three weeks is one row, not fifteen, and a re-pick after it
+  leaves opens a numbered new position — with an *Every pick* switch for the name-days the aggregates use.
 - **Known biases**, repeated in the UI: survivorship (only symbols listed today exist), assumed filing dates, approximate
   share counts, adjusted price history, current sector membership. None of it is investment advice.
 - **Where to find it**: the Overview page carries a one-glance strip (class distribution bar, regime, validation badge,

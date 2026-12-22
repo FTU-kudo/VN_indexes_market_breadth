@@ -172,6 +172,37 @@ def check_tracker() -> list[str]:
             if row.get("sample") == "ok" and row.get("hit_rate") is None:
                 out.append(f"tracker group {row.get('list')}/{row.get('horizon')} claims a sample but prints no "
                            f"hit rate")
+    stamps = {f.stem for f in files}
+    ep = load(tdir / "episodes.json")
+    if not ep:
+        out.append("data/tracker/episodes.json is missing - run 'python -m backend.calculate_tracker --no-journal'")
+    else:
+        rows = ep.get("episodes") or []
+        opened: dict[str, int] = {}
+        for e in rows:
+            sym = e.get("symbol") or "?"
+            if e.get("status") not in ("open", "closed"):
+                out.append(f"tracker: position {sym} has status {e.get('status')!r}")
+            if e.get("status") == "open":
+                opened[sym] = opened.get(sym, 0) + 1
+            if e.get("status") == "closed" and (not e.get("exit_date") or e.get("exit_close") is None):
+                out.append(f"tracker: closed position {sym} has no exit date or price")
+            if e.get("entry_date") not in stamps:
+                out.append(f"tracker: position {sym} entered on {e.get('entry_date')}, which is not a journal day")
+            if int(e.get("name_days") or 0) < int(e.get("sessions_listed") or 0):
+                out.append(f"tracker: position {sym} counts {e.get('name_days')} name-days over "
+                           f"{e.get('sessions_listed')} sessions")
+        for sym, n in opened.items():
+            if n > 1:
+                out.append(f"tracker: {n} open positions for {sym} - a stock can only be held once")
+        c = ep.get("counts") or {}
+        if c.get("episodes") != len(rows):
+            out.append(f"tracker: episodes.json says {c.get('episodes')} positions but lists {len(rows)}")
+        if (c.get("open", 0) + c.get("closed", 0)) not in (0, len(rows)):
+            out.append("tracker: episodes.json open + closed does not add up")
+        print(f"positions: {c.get('episodes', len(rows))} episodes ({c.get('open', 0)} open, "
+              f"{c.get('closed', 0)} closed, {c.get('re_picks', 0)} re-picks) from {c.get('name_days', 0)} name-days")
+
     cov = (o or {}).get("coverage") or {}
     print(f"\ntracker: {len(files)} session(s) {files[0].stem} .. {files[-1].stem}, "
           f"{sum(v['picks'] for v in cov.values())} picks")

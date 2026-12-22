@@ -11,6 +11,8 @@ Outputs (deterministic, no run timestamps; every file goes through `store.write_
                                      a correction is a new `erratum` entry that points at the original (section 11).
   data/tracker/picks/<as_of>.json    the outcome of every pick in that journal day at 5/20/60/250 sessions. Rewritten
                                      as the windows fill (pending -> ok / no_bar): a measurement, not a fact.
+  data/tracker/episodes.json         the same picks collapsed into positions: one row per continuous spell on the
+                                     lists, entry price from the first day, exit when the tab stops listing it.
   data/tracker/outcomes.json         aggregates per list/class/tier/horizon/method version/recorded, plus coverage.
 
 The nightly step runs after `calculate_signals` and reads only its two JSON files plus the stored prices, so it never
@@ -117,6 +119,7 @@ def rebuild() -> dict | None:
     cal = pd.DatetimeIndex(bench.index)
     cache: dict[str, pd.Series | None] = {}
     all_picks: list[dict] = []
+    picks_by_day: dict[str, list[dict]] = {}
 
     for stamp in dates:
         journal = read_json(journal_path(stamp), {}) or {}
@@ -133,9 +136,18 @@ def rebuild() -> dict | None:
             "recorded": journal.get("recorded", "published"), "horizons": journal.get("horizons"),
             "picks": picks})
         all_picks.extend(picks)
+        picks_by_day[stamp] = picks
 
     payload = T.outcomes_payload(all_picks, as_of=dates[-1])
     write_if_changed(tracker_dir() / "outcomes.json", payload)
+
+    # Positions: the same picks, collapsed per stock, so a name that stays on the list for three weeks is one row and
+    # not fifteen. The aggregates above stay on purpose in name-days (that is the published sample).
+    positions = T.episodes_payload(T.episodes(picks_by_day, cal, bench), as_of=dates[-1])
+    write_if_changed(tracker_dir() / "episodes.json", positions)
+    c = positions["counts"]
+    log.info("positions | %d episodes (%d open, %d closed, %d re-picks) from %d name-days",
+             c["episodes"], c["open"], c["closed"], c["re_picks"], c["name_days"])
     counts = {name: sum(1 for p in all_picks if p["list"] == name) for name in C.TRACKER_LISTS}
     log.info("track record | %d sessions (%s .. %s) | picks %s", len(dates), dates[0], dates[-1], counts)
     for row in payload["groups"]:
