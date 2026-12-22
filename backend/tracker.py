@@ -237,6 +237,119 @@ def pick_outcome(pick: Mapping, close: pd.Series | None, bench: pd.Series | None
     return rec
 
 
+# -------------------------------------------------------------------------------------------------- episodes
+def episodes(picks_by_day: Mapping[str, Sequence[Mapping]], cal, bench: pd.Series | None = None) -> list[dict]:
+    """Collapse name-days into holding episodes: one entry per continuous spell on the published lists.
+
+    A stock stays on the list for days or weeks: the three sessions 2026-12-18..22 published 75 name-days for **31
+    distinct stocks**. Name-days are the right sample for "does the published list work" (each one is what the tab
+    showed that day, and the aggregates keep using them), but they are the wrong unit for "what would I be holding":
+    you buy once, not once a day.
+
+    Rules (docs/TRACKER.md section 14) - the picks are never edited, episodes are derived from them:
+
+    * an episode opens on the first journal day the symbol appears on any tracked list, at that day's frozen close;
+    * a repeat while it is still listed is the same position: `name_days` counts the rows, `sessions_listed` the days;
+    * it closes on the first journal day the symbol is **absent**, at the frozen close of the last day it was listed.
+      A later appearance is a new episode (`episode_number`, `previous`), with its own entry price and cost;
+    * a journal day that does not exist (a run that did not happen) closes nothing - absence only counts on a real day.
+
+    `left_list` means exactly that: the tab stopped listing the name, whether because the class fell, the liquidity gate
+    bit or it was pushed out by the 25-name cap. The journal does not keep the reason, so none is guessed.
+    """
+    cal = None if cal is None else pd.DatetimeIndex(cal)
+
+    def gap(start, end) -> int | None:
+        if cal is None:
+            return None
+        a, b = session_pos(cal, start), session_pos(cal, end)
+        return None if a < 0 or b < 0 else b - a
+
+    def bench_at(d):
+        return _bar_at_or_before(bench, d)[1]
+
+    out: list[dict] = []
+    open_by_symbol: dict[str, dict] = {}
+    last_closed: dict[str, dict] = {}
+    number: dict[str, int] = {}
+
+    for day in sorted(picks_by_day):
+        by_symbol: dict[str, list[Mapping]] = {}
+        for pick in picks_by_day[day]:
+            by_symbol.setdefault(pick["symbol"], []).append(pick)
+
+        for sym, rows in by_symbol.items():
+            # The entry row is the headline list first (Opportunities before Strong bullish), then the best score.
+            first = sorted(rows, key=lambda r: (r["list"] != C.TRACKER_LISTS[0], -(r.get("score") or 0)))[0]
+            ep = open_by_symbol.get(sym)
+            if ep is None:
+                n = number.get(sym, 0) + 1
+                number[sym] = n
+                prev = last_closed.get(sym)
+                ep = {
+                    "id": f"{sym}-{day}", "symbol": sym, "episode_number": n,
+                    "entry_list": first["list"], "lists": [first["list"]],
+                    "entry_date": first["entry_date"], "entry_close": num(first.get("entry_close"), 4),
+                    "entry_signal": first.get("signal"), "entry_score": num(first.get("score"), 2),
+                    "liq_tier": first.get("liq_tier"), "cost_bps": num(first.get("cost_bps"), 1),
+                    "method_version": first.get("method_version"), "recorded": first.get("recorded"),
+                    "basis_drift": first.get("basis_drift"),
+                    "sessions_listed": 0, "name_days": 0, "first_listed": day, "last_listed": day,
+                    "last_close": None, "status": "open", "exit_reason": None,
+                    "exit_date": None, "exit_close": None, "exit_return": None, "exit_excess": None,
+                    "re_pick_after": None if prev is None else gap(prev["exit_date"], day),
+                    "previous": None if prev is None else {
+                        "id": prev["id"], "exit_date": prev["exit_date"], "exit_reason": prev["exit_reason"],
+                        "exit_return": prev.get("exit_return")},
+                    "horizons": first.get("horizons") or {},
+                }
+                open_by_symbol[sym] = ep
+                out.append(ep)
+            ep["sessions_listed"] += 1
+            ep["name_days"] += len(rows)
+            ep["last_listed"] = day
+            ep["last_close"] = num(first.get("entry_close"), 4)
+            for r in rows:
+                if r["list"] not in ep["lists"]:
+                    ep["lists"].append(r["list"])
+
+        for sym in [s for s in open_by_symbol if s not in by_symbol]:
+            ep = open_by_symbol.pop(sym)
+            ep["status"] = "closed"
+            ep["exit_reason"] = "left_list"
+            ep["exit_date"] = ep["last_listed"]
+            ep["exit_close"] = ep["last_close"]
+            last_closed[sym] = ep
+
+    for ep in out:
+        ep["sessions_held"] = gap(ep["entry_date"], ep["exit_date"] or ep["last_listed"])
+        if ep["status"] == "closed" and ep.get("entry_close") and ep.get("exit_close") is not None:
+            gross = ep["exit_close"] / float(ep["entry_close"]) - 1.0
+            ep["exit_return"] = num(gross, RETURN_DIGITS)
+            b0, b1 = bench_at(ep["entry_date"]), bench_at(ep["exit_date"])
+            ep["exit_excess"] = num(gross - (b1 / b0 - 1.0), RETURN_DIGITS) if b0 and b1 else None
+    out.sort(key=lambda e: (e["entry_date"], e["symbol"]), reverse=True)
+    return out
+
+
+def episodes_payload(rows: Sequence[Mapping], as_of, horizons: Mapping[str, int] | None = None) -> dict:
+    """`data/tracker/episodes.json`: one row per position, derived from the journal every run, never edited by hand."""
+    horizons = dict(C.TRACKER_HORIZONS if horizons is None else horizons)
+    closed = [e for e in rows if e["status"] == "closed"]
+    return {
+        "as_of": pd.Timestamp(as_of).strftime("%Y-%m-%d"),
+        "benchmark": C.BENCHMARK,
+        "horizons": {k: int(v) for k, v in horizons.items()},
+        "counts": {
+            "episodes": len(rows), "open": len(rows) - len(closed), "closed": len(closed),
+            "re_picks": sum(1 for e in rows if e["episode_number"] > 1),
+            "name_days": sum(int(e["name_days"]) for e in rows),
+            "listed_sessions": sum(int(e["sessions_listed"]) for e in rows),
+        },
+        "episodes": list(rows),
+    }
+
+
 # -------------------------------------------------------------------------------------------------- aggregation
 def newey_west_tstat(values: Sequence[float | None], lags: int) -> float | None:
     """t-stat of the mean with a Newey-West correction for the overlapping windows the horizons create.

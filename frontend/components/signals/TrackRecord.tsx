@@ -3,11 +3,12 @@
 import { History } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { getJSON } from "@/lib/data";
-import { CLASS_BADGE, CLASS_LABEL, LIQ_TIER_BADGE, SignalClass } from "@/lib/signals";
+import { CLASS_BADGE, CLASS_LABEL, SignalClass } from "@/lib/signals";
 import {
-  aggregateCell, classRows, coverageLine, HORIZONS, HORIZON_LABEL, LIST_LABEL, nextSort, progressText, readableHorizons,
-  signPct, sincePicked, sortHint, sortPicks, sortTracked, toneFor, totalRow, SORT_LABEL, TrackedPick, TrackerDay,
-  TrackerHorizon, TrackerOutcomes, TrackSort, TrackSortKey, SortDir,
+  aggregateCell, classRows, coverageLine, episodeRow, HORIZONS, HORIZON_LABEL, LIST_LABEL, nextSort, pickRow,
+  positionStatus, progressText, readableHorizons, rePickText, signPct, sincePicked, sortHint, sortPicks, sortTracked,
+  toneFor, totalRow, Episode, EpisodesFile, SORT_LABEL, TrackedPick, TrackerDay, TrackerHorizon, TrackerOutcomes,
+  TrackSort, TrackSortKey, SortDir,
 } from "@/lib/tracker";
 
 const RECENT_DAYS = 5;      // the per-pick table reads the last few journal days, not the whole history
@@ -28,12 +29,17 @@ export default function TrackRecord({ outcomes, current }: {
   // null = the reading order (newest session, Opportunities first, best score first). A click on a header sets a sort.
   const [sort, setSort] = useState<TrackSort | null>(null);
   const [picks, setPicks] = useState<TrackedPick[]>([]);
+  // undefined = not fetched yet, null = the file is missing (a deployment before the first tracker run).
+  const [episodes, setEpisodes] = useState<EpisodesFile | null | undefined>(undefined);
+  // Positions = one row per stock per continuous spell (you buy once); picks = the published name-days.
+  const [view, setView] = useState<"positions" | "picks">("positions");
   const days = useMemo(() => (outcomes?.days ?? []).slice(-RECENT_DAYS), [outcomes]);
   const key = days.join(",");
 
   useEffect(() => {
-    if (!key) { setPicks([]); return; }
     let live = true;
+    getJSON<EpisodesFile>("tracker/episodes.json").then((doc) => { if (live) setEpisodes(doc ?? null); });
+    if (!key) { setPicks([]); return () => { live = false; }; }
     Promise.all(days.map((d) => getJSON<TrackerDay>(`tracker/picks/${d}.json`)))
       .then((docs) => { if (live) setPicks(sortPicks(docs.flatMap((d) => d?.picks ?? []))); });
     return () => { live = false; };
@@ -55,8 +61,10 @@ export default function TrackRecord({ outcomes, current }: {
   const minSample = outcomes.min_sample ?? 30;
   const readable = readableHorizons(outcomes.coverage.opportunities, minSample);
   const lists = Object.keys(LIST_LABEL).filter((l) => outcomes.coverage[l]);
+  // Positions and name-days are the same shape for the table, so one row type and one sort serve both views.
+  const items = view === "positions" ? (episodes?.episodes ?? []).map(episodeRow) : picks.map(pickRow);
   // Sort the whole set, then cap: the cap must not decide which rows a sort can reach.
-  const ordered = sort ? sortTracked(picks, sort.key, sort.dir, current) : picks;
+  const ordered = sort ? sortTracked(items, sort.key, sort.dir, current) : items;
   const rows = ordered.slice(0, MAX_ROWS);
 
   /** A sortable header. Unmeasured picks sink to the bottom in both directions (see `sortValue`). */
@@ -179,9 +187,32 @@ export default function TrackRecord({ outcomes, current }: {
       <div className="mt-2 border-t border-slate-800">
         <div className="flex flex-wrap items-center gap-2 px-2.5 pt-2 text-[11px]">
           <h3 className="font-bold text-slate-200">Tracked stocks</h3>
+          <div className="inline-flex rounded-lg border border-slate-700 p-0.5 text-[10px] font-bold">
+            {([["positions", `Positions (${episodes?.counts.episodes ?? 0})`],
+               ["picks", `Every pick (${picks.length})`]] as const).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setView(v)}
+                title={v === "positions"
+                  ? "One row per stock per continuous spell on the list: entry price from the session it first appeared, closed when the tab stops listing it. A repeat is the same position, not a new one."
+                  : "One row per published name-day — the sample the aggregates above use. A stock that stays on the list repeats here, once per session."}
+                className={`rounded-md px-2 py-0.5 ${view === v ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <span className="text-slate-500">
-            {days.length} most recent session{days.length === 1 ? "" : "s"}
-            {picks.length > MAX_ROWS ? ` · ${picks.length} picks, showing ${MAX_ROWS}` : ` · ${picks.length} pick${picks.length === 1 ? "" : "s"}`}
+            {view === "positions"
+              ? (episodes === undefined
+                ? "positions still loading"
+                : episodes
+                  ? `${episodes.counts.name_days} name-days → ${episodes.counts.episodes} positions · ${episodes.counts.open} open, `
+                    + `${episodes.counts.closed} closed${episodes.counts.re_picks ? `, ${episodes.counts.re_picks} re-pick(s)` : ""}`
+                  : "no positions file yet")
+              : `${days.length} most recent session${days.length === 1 ? "" : "s"} · ${picks.length} pick${picks.length === 1 ? "" : "s"}`}
+            {ordered.length > MAX_ROWS ? ` · showing ${MAX_ROWS}` : null}
             {sort ? ` · sorted by ${SORT_LABEL[sort.key]} ${sort.dir === "asc" ? "↑" : "↓"}` : null}
           </span>
           {sort ? (
@@ -189,7 +220,7 @@ export default function TrackRecord({ outcomes, current }: {
               type="button"
               onClick={() => setSort(null)}
               className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-slate-500"
-              title="Back to the reading order: newest session first, Opportunities before Strong bullish, then by score"
+              title="Back to the reading order: newest entry first, Opportunities before Strong bullish, then by score"
             >
               default order
             </button>
@@ -201,7 +232,8 @@ export default function TrackRecord({ outcomes, current }: {
               <tr>
                 {th("symbol", "Symbol")}
                 {th("list", "List")}
-                {th("picked", "Picked")}
+                {view === "positions" ? <th title="A position stays open until the tab stops listing the name, then closes at the frozen close of the last listed session">Status</th> : null}
+                {th("picked", view === "positions" ? "First picked" : "Picked")}
                 {th("entry", "Entry", true)}
                 {th("now", "Now", true)}
                 {th("since", "Since picked", true)}
@@ -209,35 +241,63 @@ export default function TrackRecord({ outcomes, current }: {
               </tr>
             </thead>
             <tbody>
-              {rows.map((p) => {
-                const now = current.get(p.symbol) ?? null;
-                const since = sincePicked(p, now);
+              {rows.map((it) => {
+                const now = current.get(it.symbol) ?? null;
+                const since = sincePicked(it, now);
+                const ep = it.episode;
+                const re = ep ? rePickText(ep) : null;
+                const st = ep ? positionStatus(ep) : null;
+                const drift = ep ? ep.basis_drift : it.pick?.basis_drift;
+                const recorded = ep ? ep.recorded : it.pick?.recorded;
                 return (
-                  <tr key={`${p.as_of}-${p.list}-${p.symbol}`} className="border-t border-slate-800/70 hover:bg-slate-950">
+                  <tr key={ep ? ep.id : `${it.pick?.as_of}-${it.list}-${it.symbol}`} className="border-t border-slate-800/70 hover:bg-slate-950">
                     <td className="font-bold text-slate-100">
-                      {p.symbol}
-                      {p.basis_drift ? (
+                      {it.symbol}
+                      {re ? (
+                        <span className="ml-1 rounded border border-fuchsia-300 px-1 py-0.5 text-[9px] font-semibold text-fuchsia-700 dark:border-fuchsia-800/70 dark:text-fuchsia-300" title={re.title}>
+                          {re.text}
+                        </span>
+                      ) : null}
+                      {drift ? (
                         <span className="ml-1 rounded border border-amber-300 px-1 py-0.5 text-[9px] font-semibold text-amber-700 dark:border-amber-800/70 dark:text-amber-300"
-                          title={`Adjusted: the stored series now says ${p.stored_entry_close} where the journal froze ${p.entry_close}. The return is measured on the current series.`}>
+                          title={`Adjusted: the stored series moved away from the frozen entry price. The return is measured on the current series.`}>
                           adjusted
                         </span>
                       ) : null}
-                      {p.recorded === "reconstructed" ? (
+                      {recorded === "reconstructed" ? (
                         <span className="ml-1 rounded border border-slate-600 px-1 py-0.5 text-[9px] font-semibold text-slate-400"
                           title="Reconstructed backfill: what this method would have published, not what the site published.">
                           reconstructed
                         </span>
                       ) : null}
                     </td>
-                    <td className="text-[10px] text-slate-400">{LIST_LABEL[p.list] ?? p.list}</td>
-                    <td className="tabular-nums text-slate-400">{p.entry_date}</td>
-                    <td className="text-right tabular-nums text-slate-300">{p.entry_close === null ? "–" : p.entry_close.toFixed(2)}</td>
+                    <td className="text-[10px] text-slate-400">
+                      {LIST_LABEL[it.list] ?? it.list}
+                      {ep && ep.lists.length > 1 ? (
+                        <span className="text-slate-500" title={`On ${ep.lists.map((l) => LIST_LABEL[l] ?? l).join(" + ")}: one position, not one per list.`}>
+                          {" "}+{ep.lists.length - 1}
+                        </span>
+                      ) : null}
+                    </td>
+                    {view === "positions" ? (
+                      <td
+                        className={`text-[10px] ${ep?.status === "closed" ? "text-slate-500" : "text-emerald-600 dark:text-emerald-400"}`}
+                        title={st?.title}
+                      >
+                        {st?.text ?? "–"}
+                      </td>
+                    ) : null}
+                    <td className="tabular-nums text-slate-400">{it.entry_date}</td>
+                    <td className="text-right tabular-nums text-slate-300">{it.entry_close === null ? "–" : it.entry_close.toFixed(2)}</td>
                     <td className="text-right tabular-nums text-slate-300">{now === null ? "–" : now.toFixed(2)}</td>
-                    <td className={`text-right tabular-nums ${toneFor(since)}`} title={p.cost_bps === null ? undefined : `Round-trip cost frozen at entry: ${p.cost_bps.toFixed(1)} bp`}>
+                    <td className={`text-right tabular-nums ${toneFor(since)}`}
+                      title={ep?.cost_bps || it.pick?.cost_bps
+                        ? `Round-trip cost frozen at entry: ${(ep?.cost_bps ?? it.pick?.cost_bps)?.toFixed(1)} bp`
+                        : undefined}>
                       {since === null ? "–" : signPct(since, 1)}
                     </td>
                     {HORIZONS.map((h) => {
-                      const o = p.horizons[h];
+                      const o = it.horizons[h];
                       if (!o || o.state !== "ok") {
                         return (
                           <td key={h} className="text-right text-[10px] text-slate-500" title={progressText(o)}>
@@ -256,8 +316,12 @@ export default function TrackRecord({ outcomes, current }: {
                 );
               })}
               {rows.length === 0 ? (
-                <tr><td colSpan={6 + HORIZONS.length} className="py-3 text-center text-xs text-slate-500">
-                  No per-pick file for the most recent sessions yet.
+                <tr><td colSpan={(view === "positions" ? 7 : 6) + HORIZONS.length} className="py-3 text-center text-xs text-slate-500">
+                  {view === "positions"
+                    ? (episodes === null
+                      ? "data/tracker/episodes.json is not published yet — the nightly tracker writes it."
+                      : "No positions yet — the first journal day opens them.")
+                    : "No per-pick file for the most recent sessions yet."}
                 </td></tr>
               ) : null}
             </tbody>
@@ -266,6 +330,13 @@ export default function TrackRecord({ outcomes, current }: {
       </div>
 
       <p className="px-2.5 py-2 text-[10px] leading-snug text-slate-500">
+        <b>Positions vs every pick.</b> A stock stays on the list for days — the three sessions above are 92 name-days for
+        31 stocks. <span className="text-slate-400">Positions</span> collapses each continuous spell into one row: entry
+        price from the first session it appeared, closed when the tab stops listing it (<span className="text-slate-400">left
+        the list</span>, at the frozen close of the last listed session), and a later appearance opens a numbered re-pick
+        with its own entry price — so <b>Since picked</b> is one number per stock, not one per day.{" "}
+        <span className="text-slate-400">Every pick</span> keeps the name-days the aggregates use.
+        <br />
         <b>How to read it.</b> <span className="text-slate-400">pending</span> = the window has not filled (sessions so far
         / sessions needed); <span className="text-slate-400">no bar</span> = the symbol did not print on the horizon
         session (delisted, suspended) — reported, never dropped; <span className="text-slate-400">stale print</span> = the

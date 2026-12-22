@@ -213,6 +213,54 @@ eq(ranked.length, 60);
 eq(ranked[0].symbol, "S79", "the first row is the best excess, not the newest pick");
 ok(!ranked.some((r) => r.symbol === "S00"), "the weakest pick is outside the first 60 - proof the cap follows the sort");
 
+// ---------------------------------------------------------------------------------------------- positions
+const EP = (over = {}) => ({
+  id: "ABC-2026-12-18", symbol: "ABC", episode_number: 1, entry_list: "opportunities", lists: ["opportunities"],
+  entry_date: "2026-12-18", entry_close: 10, entry_signal: "bullish", entry_score: 70, liq_tier: "L2", cost_bps: 40,
+  method_version: "1.2.0", recorded: "published", basis_drift: false, sessions_listed: 2, name_days: 2,
+  first_listed: "2026-12-18", last_listed: "2026-12-21", last_close: 9.5, status: "open", exit_reason: null,
+  exit_date: null, exit_close: null, exit_return: null, exit_excess: null, sessions_held: 2, re_pick_after: null,
+  previous: null, horizons: { "1w": OK(0.01), "1m": PEND(20), "3m": PEND(60), "1y": PEND(250) }, ...over,
+});
+
+let row = T.episodeRow(EP());
+eq(row.list, "opportunities", "the list a position shows is the one it was entered on");
+eq(row.entry_date, "2026-12-18");
+eq(row.entry_close, 10);
+eq(row.score, 70);
+eq(row.horizons["1w"].excess, 0.01, "the position carries the first pick's clocks, not the last one's");
+
+eq(T.positionStatus(EP()).text, "open · 2 sessions");
+eq(T.positionStatus(EP({ sessions_listed: 1 })).text, "open · 1 session");
+ok(T.positionStatus(EP()).title.includes("stays open"), "an open position says when it closes");
+const closed = EP({ status: "closed", exit_reason: "left_list", exit_date: "2026-12-21", exit_close: 9.5,
+  exit_return: -0.05, exit_excess: -0.03 });
+eq(T.positionStatus(closed).text, "closed · left the list");
+ok(T.positionStatus(closed).title.includes("-5.0%"), "the tooltip carries the close-to-close outcome");
+ok(T.positionStatus(closed).title.includes("vs the index"), "... and the excess");
+eq(T.positionStatus(closed).text.includes("2 sessions"), false, "the closed cell says why, not how long");
+
+eq(T.rePickText(EP()), null, "a first appearance is not a re-pick");
+const again = EP({ episode_number: 2, re_pick_after: 3,
+  previous: { id: "ABC-2026-12-18", exit_date: "2026-12-19", exit_reason: "left_list", exit_return: -0.02 } });
+eq(T.rePickText(again).text, "#2 re-pick");
+ok(T.rePickText(again).title.includes("after 3 sessions"));
+ok(T.rePickText(again).title.includes("2026-12-19"), "the tooltip names when the first episode ended");
+
+// Positions sort exactly like picks: on the episode's own entry date, price and clocks
+const pos = [
+  EP({ symbol: "BBB", entry_close: 10, entry_date: "2026-12-18" }),
+  EP({ symbol: "AAA", entry_close: 20, entry_date: "2026-12-21" }),
+  EP({ symbol: "CCC", entry_close: 15, entry_date: "2026-12-19",
+       horizons: { "1w": PEND(5), "1m": PEND(20), "3m": PEND(60), "1y": PEND(250) } }),
+].map(T.episodeRow);
+eq(sym(T.sortTracked(pos, "entry", "desc", closes)), "AAA,CCC,BBB");
+eq(sym(T.sortTracked(pos, "picked", "desc", closes)), "AAA,CCC,BBB");
+eq(sym(T.sortTracked(pos, "1w", "desc", closes)), "AAA,BBB,CCC",
+  "measured first (tied here, so the reading order decides), the pending position last when sorting descending");
+eq(sym(T.sortTracked(pos, "1w", "asc", closes)), "AAA,BBB,CCC",
+  "... and the pending one stays last when the direction flips");
+
 // ---------------------------------------------------------------------------------------------- the real file, if present
 try {
   const real = JSON.parse(readFileSync(new URL("../data/tracker/outcomes.json", import.meta.url), "utf8"));
@@ -232,6 +280,27 @@ try {
   for (const [list, cov] of Object.entries(real.coverage)) {
     for (const h of T.HORIZONS) ok((cov.evaluated[h] ?? 0) <= cov.picks, `${list} ${h}: evaluated never exceeds picks`);
   }
+  try {
+    const eps = JSON.parse(readFileSync(new URL("../data/tracker/episodes.json", import.meta.url), "utf8"));
+    const rowsE = eps.episodes;
+    eq(eps.counts.episodes, rowsE.length, "episode count matches the rows");
+    eq(eps.counts.open + eps.counts.closed, rowsE.length);
+    ok(eps.counts.name_days >= eps.counts.listed_sessions, "name-days >= listed sessions (two lists on one day)");
+    const open = rowsE.filter((e) => e.status === "open").map((e) => e.symbol);
+    eq(open.length, new Set(open).size, "a stock cannot be open twice at the same time");
+    for (const e of rowsE.filter((x) => x.status === "closed")) {
+      ok(e.exit_date && e.exit_close !== null && e.exit_return !== null, `${e.symbol}: a closed position has an exit`);
+    }
+    for (const e of rowsE) {
+      ok(e.sessions_listed >= 1 && e.name_days >= e.sessions_listed, `${e.symbol}: listing counts add up`);
+      ok(T.HORIZONS.every((h) => e.horizons[h] && e.horizons[h].sessions === real.horizons[h]),
+        `${e.symbol}: the position uses the configured horizons`);
+      if (e.episode_number > 1) ok(e.previous && e.previous.id, `${e.symbol}: a re-pick points at the first episode`);
+    }
+  } catch (e) {
+    if (e?.code !== "ENOENT") throw e;
+  }
+
   const first = real.days[0];
   const day = JSON.parse(readFileSync(new URL(`../data/tracker/picks/${first}.json`, import.meta.url), "utf8"));
   ok(day.picks.length > 0, "the picks file has rows");

@@ -86,6 +86,7 @@ excess return needs no second lookup and no assumption about which calendar to u
 ```
 data/tracker/journal/<as_of>.json     append-only, one per session, ~10 KB  (frozen facts; never rewritten)
 data/tracker/picks/<as_of>.json       the outcome of that day's picks at 5/20/60/250 sessions (rewritten as they fill)
+data/tracker/episodes.json            the same picks collapsed into positions: one row per continuous spell (~15 KB)
 data/tracker/outcomes.json            aggregates per list/class/tier/horizon/version/recorded + coverage (~25 KB)
 ```
 
@@ -149,6 +150,9 @@ one-line note — so an empty deployment never looks broken.
   a horizon*: no costs, no index leg), and one column per horizon holding the excess once the window is complete and
   `sessions so far / needed` until then. `adjusted` marks a pick whose stored entry price moved (basis drift),
   `reconstructed` marks backfill rows.
+- **Positions / Every pick**: the table opens as *positions* — one row per stock per continuous spell — and can be
+  switched to *picks*, the published name-days the aggregates use. Section 14 explains why both exist and what
+  "Since picked" means in each.
 - **Sorting**: every column of the tracked-stocks table is a sort, `Symbol`, `List`, `Picked`, `Entry`, `Now`,
   `Since picked` and the four horizons. A first click uses the column's natural direction (A→Z, list order, newest
   date, biggest number), a second click flips it, and a `default order` button returns to the reading order (newest
@@ -222,7 +226,71 @@ horizon alignment on the trading calendar, the frozen entry price, `no_bar` hand
 | The card: horizon switcher, per-class rows with `n`, a coverage line, the tracked-stock table with the live mark and the four horizon columns | `frontend/components/signals/TrackRecord.tsx`, `frontend/lib/tracker.ts` |
 | 1,414 node checks on the wording, the sorting rules and the real `data/tracker/*.json` shapes | `tools/test_tracker_logic.mjs` |
 | Column sorting on the tracked-stocks table, unknown values last in both directions | `frontend/lib/tracker.ts::sortTracked` |
+| Positions: 92 name-days → 31 positions (25 open, 6 closed), re-picks numbered, `left_list` exits priced from frozen closes | `backend/tracker.py::episodes`, `data/tracker/episodes.json` |
+| The card's Positions / Every pick switch and the Status column | `frontend/components/signals/TrackRecord.tsx` |
+| Data check: no stock open twice, every closed position has an exit, entry dates are journal days | `tools/check_data.py::check_tracker` |
 
 Not built yet: the `shadow` and `risks` lists (phase 2), the `reconstructed` backfill (phase 3), the per-pick drawer
 (phase 4, the table covers it for now), tier/regime splits (phase 5). Nor is there an erratum mechanism yet:
 `save_journal` refuses to rewrite a frozen day, which is the safe half of the rule — the correction path is phase 2.
+
+## 14. Re-picks, positions and exits
+
+### A stock that is picked twice
+
+The lists repeat: the three sessions 2026-12-18 .. 2026-12-22 published **92 name-days for 31 stocks** (23 of the 25
+names carried from Friday to Monday, 21 of 25 from Monday to Tuesday). Both readings are true and they answer
+different questions, so the tracker keeps both and never mixes them:
+
+| view | unit | answers | where |
+|---|---|---|---|
+| **name-days** (`picks/`, the aggregates) | each published row | *does the published list work?* — every row is what the tab showed that day | `outcomes.json`, `picks/<day>.json` |
+| **positions** (`episodes.json`) | each continuous spell on the list | *what would I be holding?* — you buy once, not once a day | the card's default view |
+
+The 92-vs-31 gap is not cosmetic: a name that stays on the list for twenty sessions contributes twenty correlated
+observations to a mean, which is why the aggregate carries a Newey-West t-stat and why the position count is the honest
+`n` for a reader. The name-days are still the right sample for the rule's edge — they are simply not a portfolio.
+
+**Rules (implemented in `backend/tracker.py::episodes`, derived every run, never edited):**
+
+1. A position opens on the first journal day the stock appears on any tracked list, at that day's frozen close. Its
+   5/20/60/250 clocks start there, not at the latest re-pick.
+2. A repeat while it is still listed is the **same position**: `name_days` counts the rows, `sessions_listed` the days.
+   There is no second entry price and no second cost.
+3. It closes on the first journal day the stock is **absent** from every tracked list (`exit_reason: left_list`), at the
+   frozen close of the last day it was listed. A journal day that does not exist closes nothing.
+4. A later appearance is a **new, numbered** position with its own entry price, cost and clocks, and it points at the
+   previous one (`previous`, `re_pick_after`). The card shows `#2 re-pick` with the first episode's ending.
+5. Nothing is deleted: closed positions stay in `episodes.json` and in the record forever.
+
+### "Since picked"
+
+It is attached to the **position**, not to the row: `now / entry_close − 1`, where `entry_close` is the price frozen on
+the session the stock *first* appeared. That is the one number a reader can act on, and it does not reset every time the
+tab reprints the same name.
+
+The return of the *second* signal — "what did reprinting A on 09/12 add?" — is a different question and lives in the
+*picks* view, where each name-day is measured from its own entry. Two columns with the same heading would be how a table
+lies to itself, so there are two views instead.
+
+### When a stock keeps falling
+
+The automatic rule already exists and needs no threshold: **the tab stops listing it, and the position closes**
+(`left_list`, frozen exit price, `exit_return` / `exit_excess` recorded). A name that falls out of the top 25, loses its
+bullish class, or fails the liquidity gate is therefore out of the reader's view — and the record says so, with the
+close it left at. Note what `left_list` cannot distinguish: capped out by the 25-name limit, class downgrade and gate
+failure all look the same in the journal, because only the 25 published rows are frozen. That is reported as one reason
+rather than guessed.
+
+What is **not** implemented, on purpose: stop-losses, trailing stops or "sell on a critical warning". Each of those is a
+policy decision with a threshold nobody has chosen yet, and adding one would silently change what the record measures
+(the same 5/20/60/250 columns would then describe a strategy, not the picks). When they are added, the rule is:
+
+- the threshold is a `config.py` constant labelled *assumption — verify*, like the position size and the impact model;
+- every closed position records `exit_reason` and the exit price, and the aggregates count `n` by reason, so a rule that
+  fires constantly is visible instead of flattering the numbers;
+- **fixed-horizon rows and policy-exit rows are never pooled** — the first answers "did the signal work", the second
+  "did the exit rule help". The value of a stop can only be judged against the same picks held to the horizon.
+
+Until then, the honest review signal is visible in the UI: an open position whose stock is no longer bullish in the live
+snapshot is the next thing to leave the list, and its `Since picked` and `max adverse` are the numbers to look at.
