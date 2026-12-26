@@ -136,9 +136,11 @@ entry is the day the step ships.
 
 ## 8. What the owner sees
 
-**Shipped:** one card on the Signals tab, between the market-liquidity strip and the Opportunities/Risks table
-(`frontend/components/signals/TrackRecord.tsx`, read through `frontend/lib/tracker.ts`). It renders without data — a
-one-line note — so an empty deployment never looks broken.
+**Shipped:** its own tab, **`/track-record`** ("Track record" in the nav and the ⌘K palette), rendering
+`frontend/components/signals/TrackRecord.tsx` through `frontend/lib/tracker.ts`. It moved off the Signals tab because that
+tab had become eleven screens long; the Signals tab now carries only a counts card (`TrackRecordLink.tsx`) — frozen
+since, positions, readable columns — plus the `collecting · N of 4 columns readable` badge, so the caveat never leaves the
+numbers it qualifies. It renders without data — a one-line note — so an empty deployment never looks broken.
 
 - **“Track record”** with a horizon switcher (`1w` `1m` `3m` `1y`, a dot on the ones that are readable), a row per class
   and one total per list, each showing `n`, measured `n_ok`, the verdict and the Newey-West `t`. A cell below the
