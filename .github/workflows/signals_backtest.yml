@@ -6,7 +6,7 @@ name: Signals backtest
 # "validated" only when the post-2020, 20-session mean IC > 0, |Newey-West t| > 2 and the top-minus-bottom decile
 # spread is positive after the assumed trading costs. Anything else is shown as "Experimental - not validated".
 #
-# It is deliberately NOT part of the daily run: it takes several minutes and the answer only changes slowly.
+# It is deliberately NOT part of the daily run: it takes ~20 minutes and the answer only changes slowly.
 
 on:
   schedule:
@@ -61,6 +61,7 @@ jobs:
       - name: Print the verdict
         run: |
           python -c "import json;v=json.load(open('data/signals/validation.json'));h=v['horizons']['20']['ic'];print('::notice::status=%s | post-2020 IC %s (t %s) | net decile spread %s' % (v['status'], h['post_2020']['mean'], h['post_2020']['t_stat_nw'], v['horizons']['20']['deciles'].get('spread_net_of_costs')))"
+          python -c "import json;v=json.load(open('data/signals/validation.json'));p=(v.get('portfolio') or {}).get('horizons',{}).get('5',{});e=(p.get('excess') or {}).get('all',{});b=v.get('product') or {};f=(v.get('attribution') or {}).get('families',{});print('::notice::published rule 5s excess %s (t %s, hit %s, turnover %s) | product bar %s | tradeable IC20 %s vs all-names %s' % (e.get('mean'), e.get('t_stat_nw'), p.get('hit_rate'), p.get('turnover'), b.get('status'), ((f.get('composite',{}).get('horizons',{}).get('20',{}) or {}).get('tradeable',{}) or {}).get('post_2020',{}).get('mean'), ((f.get('composite',{}).get('horizons',{}).get('20',{}) or {}).get('all',{}) or {}).get('post_2020',{}).get('mean')))"
 
       - name: Check the data the website reads
         run: python tools/check_data.py

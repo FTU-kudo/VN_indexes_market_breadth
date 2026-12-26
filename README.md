@@ -87,7 +87,11 @@ Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the 
   (overlapping horizons), decile returns, the top-minus-bottom spread net of assumed costs (15 bp per side + 10 bp sell
   tax), warning outcomes, all split 2010–2019 / 2020–today. The page shows **"Experimental – not validated"** unless
   post-2020 mean IC > 0, |t| > 2 and the net spread is positive. Weights were frozen before that evaluation; the bar was
-  not moved afterwards.
+  not moved afterwards. The same file now also carries the **attribution** (IC of every family and factor, on all names
+  and on the tradeable names the site can publish), the **product** (the published selection — tradeable, bullish or
+  better, best 25, equal weight — against the tradeable universe with no score, net of turnover) and a **product bar
+  declared before the window it is judged on** (from 2027-01-01). All of it is rendered on the methodology card; the
+  measurement is the upgrade, and nothing was re-weighted on the window that produced the numbers.
 - **Track record** `python -m backend.calculate_tracker` freezes the lists the signals step just published (entry price,
   benchmark level, tier, gate reason, cost, warning codes) into `data/tracker/journal/<as_of>.json` — write-once, because
   the snapshot it comes from is overwritten tomorrow and an adjustment can rewrite the price history. Every run then

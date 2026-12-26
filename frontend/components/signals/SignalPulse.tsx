@@ -16,7 +16,7 @@ const BAR: Record<SignalClass, string> = {
 
 /**
  * One-glance summary of the Signal Analysis tab for the Overview page. Reads the small aggregate files only
- * (summary ~38 KB, validation ~8 KB) so it adds no weight to the landing page, and renders nothing at all when the
+ * (summary ~38 KB, validation ~50 KB) so it adds no weight to the landing page, and renders nothing at all when the
  * signals step has not produced a snapshot yet (the tab is fail-soft, the landing page must never look broken).
  */
 export default function SignalPulse() {

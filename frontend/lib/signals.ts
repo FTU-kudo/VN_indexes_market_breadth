@@ -205,6 +205,71 @@ export type HorizonResult = {
   };
 };
 
+/** One IC statistic: null when it could not be measured, never 0. */
+export type IcStat = { mean: number | null; n: number; t_stat_nw: number | null };
+export type IcEra = { all: IcStat; pre_2020: IcStat; post_2020: IcStat };
+/** The same IC on every eligible name ("all") and only on the names the site can publish ("tradeable"). */
+export type IcHorizon = { all: IcEra; tradeable: IcEra };
+
+/** Which part of the score carried the relationship, at which horizon. */
+export type AttributionEntry = {
+  weight: number | null;
+  label: string;
+  family?: string | null;
+  horizons: Record<string, IcHorizon>;
+};
+export type Attribution = {
+  note: string;
+  factor_horizons: number[];
+  families: Record<string, AttributionEntry>;
+  factors: Record<string, AttributionEntry>;
+};
+
+/** The rule the Opportunities tab publishes, measured against the tradeable universe with no score at all. */
+export type PortfolioHorizon = {
+  mean_basket: number | null;
+  mean_bench: number | null;
+  excess: IcEra;
+  hit_rate: number | null;
+  mean_mirror_excess: number | null;
+  turnover: number | null;
+  net_excess_after_turnover: number | null;
+  mean_names: number | null;
+  mean_pool: number | null;
+};
+export type Portfolio = {
+  rule: string;
+  benchmark: string;
+  costs: { round_trip_bps: number; note: string };
+  horizons: Record<string, PortfolioHorizon>;
+};
+
+/** A second weight set recomposed from the same panels and judged on the holdout era only. */
+export type MethodComparison = {
+  note: string;
+  judged_on: string;
+  calibration: string | null;
+  methods: Record<string, {
+    weights: Record<string, number>;
+    ic: Record<string, { tradeable: IcEra }>;
+    portfolio: Portfolio;
+  }>;
+};
+
+/** The published selection against a bar declared before the window it is judged on. */
+export type ProductVerdict = {
+  rule: string;
+  benchmark: string;
+  horizon_sessions: number;
+  bar: string;
+  judged_from: string;
+  declared: string;
+  status: string;
+  observed_in_sample: { n_dates: number; mean_excess: number | null; mean_excess_net: number | null;
+                         t_stat_nw: number | null; turnover: number | null; post_2020: number | null } | null;
+  judged?: { n_dates: number; mean_excess_net: number; t_stat_nw: number; passed: boolean };
+};
+
 export type SignalValidation = {
   as_of: string;
   method_version: string;
@@ -219,6 +284,10 @@ export type SignalValidation = {
   warnings_20d: Record<string, { n_dates_with: number; mean_forward_20d_with: number | null; mean_forward_20d_without: number | null; mean_forward_max_dd_with: number | null; mean_forward_max_dd_without: number | null }>;
   limitations: string[];
   weights: Record<string, number>;
+  attribution?: Attribution;
+  portfolio?: Portfolio;
+  method_comparison?: MethodComparison;
+  product?: ProductVerdict;
 };
 
 export const CLASS_LABEL: Record<SignalClass, string> = {

@@ -129,6 +129,45 @@ def check_signals() -> list[str]:
             out.append("validation.json claims 'validated' but the post-2020 20-session mean IC is not positive")
         if not val.get("limitations"):
             out.append("validation.json lists no limitations (survivorship bias must be stated)")
+        # Attribution and the product basket are optional (an older run predates them) but must be honest when present.
+        attrib = val.get("attribution") or {}
+        for fam, entry in (attrib.get("families") or {}).items():
+            h = (entry.get("horizons") or {}).get("20") or {}
+            for universe in ("all", "tradeable"):
+                block = h.get(universe) or {}
+                for era in ("pre_2020", "post_2020"):
+                    st = block.get(era)
+                    if st and st.get("n") == 0 and st.get("mean") is not None:
+                        out.append(f"attribution: {fam}/{universe}/{era} has n=0 but a mean - must be null")
+        port = val.get("portfolio") or {}
+        for h, d in (port.get("horizons") or {}).items():
+            ex = (d.get("excess") or {}).get("all") or {}
+            if d.get("mean_basket") is not None and ex.get("mean") is not None and d.get("mean_bench") is not None:
+                if abs((d["mean_basket"] - d["mean_bench"]) - ex["mean"]) > 1e-6:
+                    out.append(f"portfolio: horizon {h} excess does not equal basket minus benchmark")
+            if d.get("n", 1) == 0 and d.get("mean_basket") is not None:
+                out.append(f"portfolio: horizon {h} has no basket but reports a return")
+        prod = val.get("product") or {}
+        if prod:
+            if prod.get("status") not in ("declared - not yet judged", "judged"):
+                out.append(f"product bar has an unknown status '{prod.get('status')}'")
+            if not prod.get("judged_from"):
+                out.append("product bar has no judged_from date - a bar without a window is a claim")
+            if prod.get("status") == "judged" and not (prod.get("judged") or {}).get("passed") in (True, False):
+                out.append("product bar says 'judged' but carries no verdict")
+            print(f"  product bar: {prod.get('status')} from {prod.get('judged_from')} "
+                  f"(in-sample excess 5s {((prod.get('observed_in_sample') or {}).get('mean_excess'))})")
+        cmp = val.get("method_comparison") or {}
+        for name, m in (cmp.get("methods") or {}).items():
+            w = m.get("weights") or {}
+            if w and abs(sum(w.values()) - 1.0) > 1e-6:
+                out.append(f"method_comparison: {name} weights sum to {sum(w.values()):.3f}, not 1")
+        if port.get("horizons"):
+            h5 = port["horizons"].get("5") or {}
+            print(f"  portfolio: published rule minus tradeable universe at 5 sessions "
+                  f"{h5.get('excess', {}).get('all', {}).get('mean')} "
+                  f"(t {h5.get('excess', {}).get('all', {}).get('t_stat_nw')}, "
+                  f"hit {h5.get('hit_rate')}, turnover {h5.get('turnover')})")
     for name in SIGNAL_FILES:
         f = sdir / f"{name}.json"
         if f.exists() and f.stat().st_size > 4_000_000:

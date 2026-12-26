@@ -162,6 +162,23 @@ LIQ_SCORE_WEIGHTS = {"value": 0.45, "exit": 0.25, "stability": 0.15, "smooth": 0
 
 SIGNAL_FAMILY_WEIGHTS = {"trend": 0.25, "momentum": 0.25, "rel_strength": 0.15, "flow": 0.10,
                          "value_quality": 0.15, "risk": 0.10}
+
+# Method 1.3.0 candidate weights - EMPTY means "do not run the experiment". The walk-forward backtest recomposes the
+# score with these weights (same factor panels, same dates) and reports both in validation.json["method_comparison"].
+# They must be derived from a calibration window that ends before the era the result is judged on, and the calibration
+# window is written next to them: a weight set tuned on the evaluation period proves nothing.
+#   SIGNAL_CANDIDATE_WEIGHTS = {"trend": 0.30, ...}; SIGNAL_CANDIDATE_NOTE = "calibrated on 2010-2019 tradeable IC(20)"
+SIGNAL_CANDIDATE_WEIGHTS: dict[str, float] = {
+    # Proportional to the 2010-2019 (pre-2020) tradeable-universe IC(20) of each family, floored at zero and rounded to
+    # 0.01: no optimiser, no horizon grid, no holdout data. Risk carries 0.28 because it was the strongest family in the
+    # calibration era; flow and quality nearly vanish because they were not measurable there.
+    "trend": 0.24, "momentum": 0.22, "rel_strength": 0.18, "flow": 0.05, "value_quality": 0.03, "risk": 0.28,
+}
+SIGNAL_CANDIDATE_NOTE = ("calibrated on 2010-2019 tradeable IC(20) only; judged on 2020+ which it never saw")
+
+# The product bar: declared BEFORE the forward window it is judged on, so the published selection cannot be tuned into a
+# passing grade. Judged on the 5-session excess over the equal-weight tradeable universe, net of assumed turnover cost.
+SIGNAL_PRODUCT_JUDGED_FROM = "2027-01-01"
 SIGNAL_FAMILY_MIN_AVAILABLE = 0.60   # a family needs this share of its weight, else n/a
 SIGNAL_MIN_TOTAL_WEIGHT = 0.60       # less than this available -> "Insufficient data"
 SIGNAL_CLASS_THRESHOLDS = {"strong_bullish": 75.0, "bullish": 60.0, "bearish": 40.0, "avoid": 25.0}
