@@ -114,6 +114,11 @@ The short version:
   landing page stays light, and it renders nothing if the signals step has not produced a snapshot yet.
 
 ## Indicator reference (all causal; verified by a truncation test that compares every column)
+
+The Market Analysis chart opens with **SMA 20, SMA 50 and SMA 200** drawn (`DEFAULT_ENABLED_KEYS` in
+`frontend/lib/chart-indicators.ts`) and one card per enabled overlay under *Indicator breakdown*; any other indicator is one
+chip away. Each card carries the current value, its status badges, a sparkline and the full formula/initialisation
+description from `frontend/lib/indicator-docs.ts`.
 SMA/EMA 5,10,20,50,100,200 (EMA `adjust=False`, first value after n bars) · RSI 6/9/14/21 (Wilder, α=1/n) · MACD 12/26/9 · Stochastic %K14/%D3 · Williams %R 14 · ROC 12 · ADX/DI± 14 (Wilder) · Parabolic SAR (0.02/0.02/0.2) · Supertrend (ATR 10, ×3) · Ichimoku 9/26/52 (cloud shown at its plotted date, i.e. shifted +26; Chikou span omitted because it needs future data) · ATR 14 · Bollinger 20,2 (population σ), %B, width · historical volatility 20/60 (log returns, ×√252, %) · drawdown from running peak and 252-bar max drawdown · OBV · volume SMA 10/20/50 and ratio to SMA20 · liquidity: `adv20_vol` (20-session average share volume), `adv20_val_bn` (20-session average traded value, close × 1,000 × volume, bn VND) and `zero_vol_days_20` (dead sessions in 20) — see `docs/LIQUIDITY.md` · MFI 14 · accumulation/distribution line · performance 5/10/20/50/100/200 bars · relative strength = stock performance − VNINDEX performance (percentage points) plus `rs_ratio` = close / VNINDEX close. OBV, A/D line and the running-peak drawdown depend on the series start (2020-01-02 or IPO date).
 
 ## Financial statements (Yuanta → Vietstock)

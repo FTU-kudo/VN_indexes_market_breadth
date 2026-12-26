@@ -21,7 +21,7 @@ const require = createRequire(import.meta.url);
 const { timeToDateStr, formatTradingDate, dateFromChartTime, dayChange, formatDayChange, signedNumber } =
   require(path.join(OUT, "chart-time.js"));
 const {
-  INDICATOR_DEFS, buildPartLookup, computeChartIndicators, defaultActiveIndicators,
+  DEFAULT_ENABLED_KEYS, INDICATOR_DEFS, buildPartLookup, computeChartIndicators, defaultActiveIndicators,
   formatIndicatorValue, valueOn, partId,
 } = require(path.join(OUT, "chart-indicators.js"));
 const ta = require(path.join(OUT, "ta.js"));
@@ -208,11 +208,17 @@ ok(valueOn(lookup, "ichimoku", 2, vn.dates[5]) === null, "Senkou A before warm-u
 
 // 2f. only the enabled indicators are listed (defaults + toggling)
 const defaults = defaultActiveIndicators();
-ok(defaults.sma20 === true && defaults.sma50 === true, "SMA 20 / SMA 50 on by default (unchanged behaviour)");
-ok(INDICATOR_DEFS.filter((d) => defaults[d.key]).length === 2, "exactly two indicators on by default");
+ok(defaults.sma20 === true && defaults.sma50 === true && defaults.sma200 === true,
+  "SMA 20 / 50 / 200 on by default: short, medium and the long-term reference");
+ok(INDICATOR_DEFS.filter((d) => defaults[d.key]).length === 3, "exactly three indicators on by default");
+ok(DEFAULT_ENABLED_KEYS.join(",") === "sma20,sma50,sma200", "the default set is declared in one place");
 const enabled = { ...defaults, rsi14: true, macd: true };
 const shownDefs = INDICATOR_DEFS.filter((d) => enabled[d.key]);
-ok(shownDefs.map((d) => d.key).join(",") === "sma20,sma50,rsi14,macd", "enabled list follows the chips");
+ok(shownDefs.map((d) => d.key).join(",") === "sma20,sma50,sma200,rsi14,macd", "enabled list follows the chips");
+// the SMA 200 card exists whenever the overlay is on, and its line must not share the down-candle colour
+const sma200 = INDICATOR_DEFS.find((d) => d.key === "sma200");
+ok(Boolean(sma200) && sma200.parts.length === 1 && sma200.parts[0].width === 2, "SMA 200 is drawn as one thicker reference line");
+ok(sma200.color !== "#f43f5e" && sma200.color !== "#ef4444", "SMA 200 is not drawn in the down-candle red");
 const disabled = { ...enabled, rsi14: false };
 ok(!INDICATOR_DEFS.filter((d) => disabled[d.key]).some((d) => d.key === "rsi14"), "disabling removes the value from the readout");
 ok(INDICATOR_DEFS.every((d) => d.parts.every((p) => typeof p.color === "string" && p.color.startsWith("#"))), "every value keeps a colour");
