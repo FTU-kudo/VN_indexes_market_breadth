@@ -295,6 +295,10 @@ date (last session of each ISO week), using only data available on that date, an
 5. **Warnings** are evaluated the same way: mean 20-session forward return and mean forward maximum drawdown with and
    without each warning, so a warning that does not actually precede weaker returns is visible as such.
 6. **Groups**: IC by entity type and by liquidity tier, so a result driven only by untradeable micro-caps is obvious.
+7. **Attribution and the product** (added 2026-12-26): the IC of every family and every factor, on all names *and* on
+   the tradeable population the site can publish; the published selection itself (tradeable, bullish or better, best 25,
+   equal weight) against the equal-weight tradeable universe; and a product bar declared before the window it is judged
+   on. §9.5 explains why one composite number was not enough.
 
 ### 9.4 Result of the first full run (2010-01-08 → 2026-12-10, 874 weekly dates)
 
@@ -331,6 +335,92 @@ closes) is followed by −3.4 % versus +1.5 % without it and a deeper maximum dr
 `FLOOR_HITS` precedes a −11.6 % maximum drawdown versus −6.8 %; `DISTRIBUTION`, `PROFIT_DECLINE` and `HIGH_LEVERAGE`
 also precede weaker returns. `DRAWDOWN_DEEP`, `GAP_DOWN` and `VOL_SPIKE` precede *better* average returns — they are
 mean-reversion conditions, not selling signals, and the UI does not pretend otherwise.
+
+### 9.5 What the families do, and what the published list actually earns (2026-12-26)
+
+The §9.4 number is correct and it is also not the product: the site never publishes from the untradeable tail, yet the
+universe-wide IC is dominated by it. Every run therefore writes three more measurements from the same panels and the same
+dates — `validation.json["attribution"]`, `["portfolio"]`, `["product"]` — and the methodology card renders them.
+
+**Attribution** — Spearman IC of each family's own 0–100 percentile, 2010-01-08 → 2026-12-22, 876 weekly dates.
+
+| Family | Weight | IC 20, tradeable, 2010–19 | IC 20, tradeable, 2020→ | IC 20, **all names**, 2020→ |
+|---|---|---|---|---|
+| Trend | 0.25 | +0.101 (t 5.5) | +0.002 (t 0.1) | −0.060 (t −5.3) |
+| Momentum | 0.25 | +0.091 (t 5.0) | −0.009 (t −0.5) | −0.049 (t −4.0) |
+| Relative strength | 0.15 | +0.077 (t 4.5) | −0.004 (t −0.3) | −0.085 (t −7.5) |
+| Money flow | 0.10 | +0.020 (t 1.4) | −0.010 (t −0.8) | −0.025 (t −4.3) |
+| Quality / value | 0.15 | +0.012 (t 0.8) | **+0.037 (t 3.5)** | **+0.070 (t 8.8)** |
+| Risk (low = good) | 0.10 | +0.117 (t 5.2) | **+0.059 (t 2.3)** | +0.031 (t 1.6) |
+| **Composite** | 1.00 | +0.104 (t 5.5) | +0.005 (t 0.3) | −0.055 (t −4.6) |
+
+Three findings, none of them comfortable:
+
+1. **The composite's negative 2020+ IC is a property of the untradeable tail.** Among the names the site can publish it
+   is +0.040 / +0.057 / +0.080 at 5 / 20 / 60 sessions over all years (t 4.9 / 4.0 / 3.2). The headline number is not
+   wrong, it is answering a question nobody can trade.
+2. **The price families stopped working after 2019.** Trend, momentum and relative strength carry 65 % of the weight and
+   were the strongest families up to 2019 (+0.08 to +0.10); in 2020+ they are indistinguishable from zero among tradeable
+   names and *clearly negative* among micro-caps (−0.05 to −0.09, t up to −7.5). The mechanism is the one named in §9.4:
+   in the illiquid tail a momentum score is a reversal score, because the run-up it measures is the retail flow it is
+   about to give back.
+3. **The two lightest families are the only ones with 2020+ evidence.** Quality/value (15 %) and risk (10 %) are positive
+   in both populations after 2020 (+0.037 / +0.070 and +0.059 / +0.031 at 20 sessions). The weight is roughly inverted
+   relative to the evidence — which is exactly the finding §9.3.4 forbids acting on inside the era that produced it.
+
+**The product** — every week: tradeable names (tier L1–L3 + the Opportunities gate), scored bullish or better, best 25 by
+score, equal weight, no sizing; benchmark = the same tradeable names held with no score at all. 741–753 dates.
+
+| Sessions | Basket | Tradeable universe | Excess (t), all years | Excess (t), 2020→ | Hit rate | Net of turnover |
+|---|---|---|---|---|---|---|
+| 1 | −0.09 % | −0.23 % | **+0.14 % (t 4.4)** | +0.16 % (t 2.7) | 56 % | +0.05 % |
+| 5 | +0.43 % | +0.05 % | **+0.38 % (t 5.0)** | **+0.32 % (t 2.4)** | 57 % | +0.29 % |
+| 20 | +1.08 % | +0.28 % | +0.80 % (t 3.2) | +0.40 % (t 1.0) | 60 % | +0.71 % |
+| 60 | +1.87 % | +0.57 % | +1.30 % (t 1.9) | −0.06 % (t −0.1) | 59 % | +1.21 % |
+
+Turnover is 23.6 % of the basket a week, so the 40 bp round-trip assumption (15 bp per side + 10 bp sell tax) costs about
+9.4 bp a week: at the 5-session horizon the edge survives its own costs, at 1 session it barely does. The mirror image —
+the *worst* 25 tradeable names — loses to the universe at every horizon (−0.08 % / −0.28 % / −0.77 % / −1.74 %), so the
+ranking, not the basket construction, is doing the work.
+
+What this says: **the published list is a one-to-two-week tactical list, not a three-month one.** The edge is
+statistically clear at 1 and 5 sessions (in the holdout too), positive but t ≈ 1 at 20 sessions, and gone at 60. The
+tracker's 250-session column stays as a long-horizon audit; it is not a claim that the signals work at that distance.
+
+At factor level the same story is sharper (tradeable names, 2020+, 20 sessions): `earnings_yield` +0.061 (t 4.7),
+`atr_pct_inv` +0.078 (t 3.3), `downside_dev_inv` +0.054 (t 2.0), `roe_ttm` +0.035 (t 2.1) and `pb_inv` +0.033 (t 2.1) are
+positive, while `ad_slope20` −0.035 (t −2.8) and `leverage_inv` −0.032 (t −2.9) are negative and the momentum block sits
+between −0.02 and 0 with |t| < 1. Cheap, quiet, profitable names carried the era; crowded accumulation and expansion did
+not.
+
+**Would re-weighting have fixed it?** `validation.json["method_comparison"]` recomposes the score from the same family
+panels with weights proportional to each family's 2010–2019 tradeable IC(20), floored at zero and rounded to 0.01 — no
+optimiser, no horizon grid, no holdout data. That gives trend 0.24, momentum 0.22, relative strength 0.18, flow 0.05,
+quality/value 0.03 and risk 0.28 (`config.SIGNAL_CANDIDATE_WEIGHTS`), and the result is judged on 2020+ only. It is
+deliberately *not* calibrated on the era it is judged on: that is the mistake §9.3.4 exists to prevent.
+
+| 2020→ holdout | Shipped weights | Calibrated weights |
+|---|---|---|
+| IC 5, tradeable | +0.009 (t 0.8) | +0.014 (t 1.2) |
+| IC 20, tradeable | +0.005 (t 0.3) | +0.014 (t 0.7) |
+| IC 60, tradeable | +0.010 (t 0.3) | +0.024 (t 0.7) |
+| Basket excess 5 (hit rate) | +0.32 % (t 2.4), 57.2 % | +0.35 % (t 2.6), 60.6 % |
+| Basket excess 20 | +0.40 % (t 1.0) | +0.41 % (t 0.9) |
+
+**Verdict: not shipped.** The margin was declared before the run — the candidate had to lift the 2020+ tradeable IC(20)
+by at least 0.01 *and* not worsen the 5-session basket. It lifts it by 0.008 with t 0.65, i.e. nothing, and it does so
+while almost zeroing quality/value, which is the family with the strongest holdout evidence: the candidate wins partly for
+the wrong reason, because it happened to over-weight `risk` — the one family that was already strong before 2020 *and*
+after it. The weights therefore stay frozen at 1.2.0, and the honest answer to "should we re-weight?" is: on the evidence
+available, re-deriving the weights from the earlier era would not have produced a measurable improvement. A 1.3.0 that
+moves weight to quality and risk can only be declared now and judged on 2027+ data (§13, item 8).
+
+**The product bar.** Declared 2026-12-26, before any date it can be judged on: the published selection passes when its
+5-session excess over the equal-weight tradeable universe is positive after the assumed turnover cost with a Newey-West
+t above 2, on dates from **2027-01-01** onward. Until then `validation.json["product"]["status"]` stays
+`declared - not yet judged`, and the in-sample history above is shown next to it as context, never as a pass. Nothing
+here changes the class thresholds or the lists today: the measurement is the upgrade, and a weight change now would be a
+fit to the very window that produced the numbers.
 
 ---
 
@@ -392,3 +482,10 @@ liquid-only default on; the §6.3 daily snapshot approved; §9 deferred). Still 
 5. Should `Signal Analysis` be limited to the HOSE/HNX universe? 805 UPCOM names are mostly untradeable and consume
    most of the "Neutral" bucket.
 6. Is the 20-session horizon the right headline for the validation badge, or should the page show all four horizons?
+7. **The published list is a 1–5 session effect (§9.5).** Should the Opportunities tab say so in its own words (a weekly
+   tactical list, with a 5-session expected holding), instead of leaving the class labels horizon-neutral? That is a
+   product decision, not a statistical one, and it would change the tracker's framing.
+8. **The price families carry 65 % of the weight and have no 2020+ evidence among tradeable names (§9.5).** A 1.3.0 that
+   moves weight to risk and quality would have to be declared now and judged on 2027+ data — the 2020–2026 window has
+   already been looked at, and the first calibration experiment (§9.5) failed its own pre-declared margin. Declare a
+   1.3.0 bar for 2027+, or leave the weights frozen at 1.2.0?

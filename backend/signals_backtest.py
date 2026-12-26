@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from . import config as C
+from . import liquidity as L
 from . import signals as S
 from .calculate_signals import (FUND_COLS, KEEP_AFTER_RANK, SECTOR_INDEX_CODES, SECTOR_RELATIVE, load_symbol_data,
                                 panels_from_prices, rss_mb)
@@ -178,10 +179,230 @@ def sector_name_map(prices, sector_code: dict[str, str]) -> dict[str, str]:
     return out
 
 
+# ================================================================= attribution and the product basket
+# The first full run (docs/SIGNALS.md section 9.4) found the *universe-wide* composite has a negative IC after 2020
+# while the tradeable subset is positive. One headline number cannot carry that, so each run also reports:
+#   * attribution - the IC of every family and every factor, whole cross-section and tradeable-only, by era. A factor
+#     whose sign is negative in the population the site actually publishes should not be in the score at all.
+#   * portfolio - the selection the site really publishes (tradeable, score >= bullish, best 25, equal weight) against
+#     the equal-weight tradeable universe: "does the ranking add anything over simply being liquid?".
+# Both are descriptive. Nothing here re-weights the score: that is a design decision with its own pre-registration.
+ATTRIBUTION_NOTE = (
+    "Spearman IC per weekly rebalance date. 'all' = every eligible name; 'tradeable' = the names that pass the "
+    "Opportunities gate and sit in tier L1-L3 - the population the site can actually publish. Positive = a higher "
+    "score (or factor percentile) preceded a higher forward return. t is Newey-West with overlapping horizons."
+)
+
+
+def tradeable_panel(adv: pd.DataFrame, adv_vol: pd.DataFrame, zero: pd.DataFrame):
+    """The Opportunities gate as a boolean panel: tier L1-L3, >= 1 bn VND, >= 50k shares, < 2 dead sessions."""
+    ok = ((adv >= C.SIGNAL_OPP_ADV_VND) & (adv_vol >= C.SIGNAL_OPP_ADV_VOL)
+          & (zero < C.SIGNAL_OPP_MAX_ZERO_DAYS) & adv.notna() & adv_vol.notna() & zero.notna())
+    return ok & L.tier(adv).isin(C.LIQ_TIER_TOP)
+
+
+def ic_add(store: dict, key: tuple, panel: pd.DataFrame, fwd_h: pd.DataFrame, dates: pd.DatetimeIndex,
+           mask: pd.DataFrame | None = None) -> None:
+    """IC per date for one panel, restricted to `mask` when given. Missing dates are skipped, never zero-filled."""
+    out = {}
+    for d in dates:
+        if d not in panel.index or d not in fwd_h.index:
+            continue
+        x, y = panel.loc[d], fwd_h.loc[d]
+        if mask is not None:
+            if d not in mask.index:
+                continue
+            m = mask.loc[d].reindex(x.index).fillna(False).to_numpy(dtype=bool)
+            x, y = x[m], y[m]
+        v = S.spearman_ic(x, y)
+        if np.isfinite(v):
+            out[d] = float(v)
+    if out:
+        # Blocks arrive in order; the same key is written once per block, so extend rather than replace.
+        new = pd.Series(out, dtype="float64")
+        store[key] = new if key not in store else pd.concat([store[key], new]).sort_index()
+
+
+def stat_block(x: pd.Series | None, lags: int) -> dict:
+    """Mean / n / Newey-West t of an IC series; null rather than 0 when it cannot be measured."""
+    if x is None or len(x) == 0:
+        return {"mean": None, "n": 0, "t_stat_nw": None}
+    return {"mean": round(float(x.mean()), 5), "n": int(len(x)),
+            "t_stat_nw": round(float(S.newey_west_t(x.to_numpy(), lags)), 2) if len(x) >= 3 else None}
+
+
+def attribution_summary(store: dict) -> dict:
+    """(kind, universe, name, horizon) -> nested {kind: {name: {horizon: {universe: {all, pre_2020, post_2020}}}}}."""
+    out: dict = {"families": {}, "factors": {}}
+    for (kind, universe, name, h), series in store.items():
+        entry = out[kind].setdefault(name, {"horizons": {}})
+        hb = entry["horizons"].setdefault(str(h), {"all": {}, "tradeable": {}})
+        lags = max(1, h // 5 + 1)
+        hb[universe] = {"all": stat_block(series, lags),
+                        "pre_2020": stat_block(series[series.index < ERA], lags),
+                        "post_2020": stat_block(series[series.index >= ERA], lags)}
+    for name, fam in out["families"].items():
+        fam["weight"] = 1.0 if name == "composite" else C.SIGNAL_FAMILY_WEIGHTS.get(name)
+        fam["label"] = "Composite score" if name == "composite" else S.FAMILY_LABELS.get(name, name)
+    for name, fac in out["factors"].items():
+        f = S.FACTOR_BY_NAME.get(name)
+        fac["family"] = f.family if f else None
+        fac["label"] = f.label if f else name
+        fac["weight"] = f.weight if f else None
+    return out
+
+
+def portfolio_rows(score: pd.DataFrame, mask: pd.DataFrame, fwd: dict[int, pd.DataFrame],
+                   dates: pd.DatetimeIndex, top: int = 25) -> list[dict]:
+    """The published selection on every date: tradeable names scored bullish or better, best `top` by score."""
+    out = []
+    for d in dates:
+        if d not in score.index or d not in mask.index:
+            continue
+        s_all = score.loc[d]
+        pool = mask.loc[d].reindex(s_all.index).fillna(False).to_numpy(dtype=bool) & s_all.notna().to_numpy()
+        s = s_all[pool].dropna()
+        if len(s) < C.SIGNAL_BACKTEST_MIN_NAMES:
+            continue
+        sel = s[s >= C.SIGNAL_CLASS_THRESHOLDS["bullish"]].nlargest(top)
+        row = {"date": d, "pool": int(len(s)), "n": int(len(sel)),
+               "basket": sorted(sel.index), "mirror": sorted(s.nsmallest(top).index)}
+        for h, fr in fwd.items():
+            if d not in fr.index:
+                continue
+            r = fr.loc[d]
+            row[f"basket_{h}"] = float(r.reindex(sel.index).mean()) if len(sel) else None
+            row[f"bench_{h}"] = float(r.reindex(s.index).mean())
+            row[f"mirror_{h}"] = float(r.reindex(row["mirror"]).mean())
+        out.append(row)
+    return out
+
+
+def portfolio_summary(rows: list[dict], horizons: tuple[int, ...]) -> dict:
+    out = {
+        "rule": "tradeable (tier L1-L3 + Opportunities gate) and score >= the bullish threshold, best 25 by score, "
+                "equal weight, rebalanced weekly",
+        "benchmark": "equal-weight tradeable universe (same gate, no score) - what 'being liquid' alone earns",
+        "costs": {"round_trip_bps": C.SIGNAL_COST_BROKERAGE_BPS * 2 + C.SIGNAL_COST_SELL_TAX_BPS,
+                  "note": "assumptions applied to turnover, not to the raw return"},
+        "horizons": {},
+    }
+    if not rows:
+        return out
+    df = pd.DataFrame(rows)
+    turnover = []
+    for prev, cur in zip(df["basket"][:-1], df["basket"][1:]):
+        if prev:
+            turnover.append(1.0 - len(set(cur) & set(prev)) / max(len(prev), 1))
+    rt = (C.SIGNAL_COST_BROKERAGE_BPS * 2 + C.SIGNAL_COST_SELL_TAX_BPS) / 10_000.0
+    when = pd.to_datetime(df["date"])
+    for h in horizons:
+        b, m = df.get(f"basket_{h}"), df.get(f"bench_{h}")
+        if b is None or m is None:
+            continue
+        # Index the excess by date (the rows are a RangeIndex): the era split below is a date comparison.
+        ex = pd.Series(b.to_numpy(dtype="float64") - m.to_numpy(dtype="float64"), index=when).dropna()
+        mir = df.get(f"mirror_{h}")
+        mir_ex = (pd.Series(mir.to_numpy(dtype="float64") - m.to_numpy(dtype="float64"), index=when).dropna()
+                  if mir is not None else pd.Series(dtype="float64"))
+        lags = max(1, h // 5 + 1)
+        drift = float(np.mean(turnover)) * rt if turnover else None
+        out["horizons"][str(h)] = {
+            "mean_basket": None if b.dropna().empty else round(float(b.mean()), 5),
+            "mean_bench": None if m.dropna().empty else round(float(m.mean()), 5),
+            "excess": {"all": stat_block(ex, lags),
+                       "pre_2020": stat_block(ex[ex.index < ERA], lags),
+                       "post_2020": stat_block(ex[ex.index >= ERA], lags)},
+            "hit_rate": None if ex.empty else round(float((ex > 0).mean()), 4),
+            "mean_mirror_excess": None if mir_ex.empty else round(float(mir_ex.mean()), 5),
+            "turnover": None if not turnover else round(float(np.mean(turnover)), 4),
+            "net_excess_after_turnover": None if ex.empty or drift is None else round(float(ex.mean()) - drift, 5),
+            "mean_names": None if df["n"].empty else round(float(df["n"].mean()), 1),
+            "mean_pool": None if df["pool"].empty else round(float(df["pool"].mean()), 1),
+        }
+    return out
+
+
+def product_verdict(rows: list[dict], h: int = 5) -> dict:
+    """The published selection against a bar declared *before* the window it is judged on.
+
+    The observed history is reported next to it and labelled in-sample: it is the reason the bar exists, not proof that
+    it is met. Until enough post-declaration dates exist the status stays "declared", which is the honest answer.
+    """
+    out = {
+        "rule": "tradeable (tier L1-L3 + Opportunities gate) and score >= bullish, best 25 by score, equal weight",
+        "benchmark": "equal-weight tradeable universe (same gate, no score)",
+        "horizon_sessions": h,
+        "bar": (f"{h}-session excess over the tradeable universe > 0 after the assumed turnover cost, with a "
+                f"Newey-West t > 2, on dates from {C.SIGNAL_PRODUCT_JUDGED_FROM} onward"),
+        "judged_from": C.SIGNAL_PRODUCT_JUDGED_FROM,
+        "declared": "2026-12-26 - fixed before any date it is judged on, so the selection cannot be tuned to pass",
+        "status": "declared - not yet judged",
+        "observed_in_sample": None,
+    }
+    if not rows:
+        return out
+    df = pd.DataFrame(rows)
+    rt = (C.SIGNAL_COST_BROKERAGE_BPS * 2 + C.SIGNAL_COST_SELL_TAX_BPS) / 10_000.0
+    turnover = []
+    for prev, cur in zip(df["basket"][:-1], df["basket"][1:]):
+        if prev:
+            turnover.append(1.0 - len(set(cur) & set(prev)) / max(len(prev), 1))
+    when = pd.to_datetime(df["date"])
+    b, m = df.get(f"basket_{h}"), df.get(f"bench_{h}")
+    if b is None or m is None:
+        return out
+    ex = pd.Series(b.to_numpy(dtype="float64") - m.to_numpy(dtype="float64"), index=when).dropna()
+    drift = float(np.mean(turnover)) * rt if turnover else 0.0
+    out["observed_in_sample"] = {"n_dates": int(len(ex)), "mean_excess": None if ex.empty else round(float(ex.mean()), 5),
+                                 "mean_excess_net": None if ex.empty else round(float(ex.mean()) - drift, 5),
+                                 "t_stat_nw": None if len(ex) < 3 else round(float(S.newey_west_t(ex.to_numpy(), 2)), 2),
+                                 "turnover": None if not turnover else round(float(np.mean(turnover)), 4),
+                                 "post_2020": None if ex.empty else round(float(ex[ex.index >= ERA].mean()), 5)
+                                 if len(ex[ex.index >= ERA]) else None}
+    judged_from = pd.Timestamp(C.SIGNAL_PRODUCT_JUDGED_FROM)
+    fwd = ex[ex.index >= judged_from]
+    if len(fwd) >= 40:
+        net = float(fwd.mean()) - drift
+        t = float(S.newey_west_t(fwd.to_numpy(), 2))
+        passed = net > 0 and t > 2
+        out["status"] = "judged"
+        out["judged"] = {"n_dates": int(len(fwd)), "mean_excess_net": round(net, 5), "t_stat_nw": round(t, 2),
+                         "passed": bool(passed)}
+    return out
+
+
+def method_comparison(cmp_store: dict, ports: dict[str, list[dict]], weights: dict[str, dict],
+                     horizons: tuple[int, ...], calibration: dict | None = None) -> dict:
+    """Same panels, two weight sets: the shipped one and the calibrated one, judged on the holdout era only."""
+    out = {"note": "Same factor panels and the same dates; only the family weights differ. The candidate weights were "
+                   "derived from the 2010-2019 (pre-2020) tradeable-universe IC and are judged on 2020 and later, which "
+                   "they never saw. A candidate that does not beat the current weights there is not shipped.",
+           "judged_on": f"{ERA.date().isoformat()} to today (holdout)", "calibration": calibration, "methods": {}}
+    for name, w in weights.items():
+        ic = {}
+        for (method, universe, h), series in cmp_store.items():
+            if method != name:
+                continue
+            lags = max(1, h // 5 + 1)
+            ic.setdefault(str(h), {})[universe] = {
+                "all": stat_block(series, lags),
+                "pre_2020": stat_block(series[series.index < ERA], lags),
+                "post_2020": stat_block(series[series.index >= ERA], lags),
+            }
+        out["methods"][name] = {"weights": dict(w), "ic": ic,
+                                "portfolio": portfolio_summary(ports.get(name, []), horizons)}
+    return out
+
+
 def score_block(Pfull: dict[str, pd.DataFrame], block: pd.DatetimeIndex, master: pd.DatetimeIndex, *,
                 bench_close: pd.Series, sector_closes: dict, sector_code: dict, sector_of: dict,
-                fund_q: dict, shares_latest: dict, exchange: dict, entity: dict) -> tuple[pd.DataFrame, dict]:
-    """Compute the score (and the warning flags) for one block of rebalance dates, using only earlier data."""
+                fund_q: dict, shares_latest: dict, exchange: dict, entity: dict) -> tuple[pd.DataFrame, dict, dict]:
+    """Compute the score (and the warning flags) for one block of rebalance dates, using only earlier data.
+
+    The third return value carries the per-family and per-factor panels plus the liquidity panels the attribution
+    needs. They live only for the length of the block, so memory stays flat however long the history is.
+    """
     first_pos, last_pos = master.get_loc(block[0]), master.get_loc(block[-1])
     span = int(last_pos - first_pos) + 1
     start = max(0, int(last_pos) - (C.SIGNAL_HISTORY_BARS + span) + 1)
@@ -210,7 +431,9 @@ def score_block(Pfull: dict[str, pd.DataFrame], block: pd.DatetimeIndex, master:
     flags = S.warning_flags(P["c"], P["o"], P["h"], P["l"], P["v"], exchange, entity, adv, zero, halted,
                             fund=fund, pe=panels.get("_pe"), pb=panels.get("_pb"), sector_of=sector_of)
     flags = {k: v.reindex(block).fillna(False).astype(bool) for k, v in flags.items()}
-    return score, flags
+    extra = {"fam": fam_score, "avail": fam_avail, "pct": pct,
+             "adv": adv, "adv_vol": S.adv_volume_panel(P["v"]).reindex(block), "zero": zero}
+    return score, flags, extra
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -218,6 +441,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--start", default="", help="first rebalance date (YYYY-MM-DD)")
     ap.add_argument("--end", default="", help="last date (YYYY-MM-DD)")
     ap.add_argument("--horizons", default="", help="comma-separated forward horizons (default from config)")
+    ap.add_argument("--no-attribution", action="store_true", help="skip the family/factor IC breakdown (faster)")
+    ap.add_argument("--no-factors", action="store_true", help="attribute families only, not the 31 factors")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
     horizons = tuple(int(x) for x in args.horizons.split(",")) if args.horizons else tuple(C.SIGNAL_BACKTEST_HORIZONS)
@@ -252,23 +477,53 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("no rebalance dates in the requested range")
     log.info("%d rebalance dates in %d blocks", len(reb), (len(reb) + BLOCK - 1) // BLOCK)
 
+    # Forward returns (and the product basket's inputs) are fixed before the loop: each block only *reads* them on
+    # its own dates, which is the same no-look-ahead rule the score obeys.
+    fwd = {h: S.forward_return(Pfull["c"], h).reindex(reb) for h in horizons}
+    attribution = not args.no_attribution
+    with_factors = attribution and not args.no_factors
+    factor_horizons = tuple(h for h in horizons if h in (5, 20)) or horizons[:1]
+    ic_store: dict[tuple, pd.Series] = {}
+    cmp_store: dict[tuple, pd.Series] = {}
+    port: list[dict] = []
+    cand_port: list[dict] = []
+    use_candidate = attribution and bool(C.SIGNAL_CANDIDATE_WEIGHTS)
+
     parts: list[pd.DataFrame] = []
+    candidate_parts: list[pd.DataFrame] = []
     flag_parts: dict[str, list[pd.DataFrame]] = {}
     for i in range(0, len(reb), BLOCK):
         block = reb[i: i + BLOCK]
-        sc, fl = score_block(Pfull, block, master, bench_close=bench_close, sector_closes=sector_closes,
-                             sector_code=sector_code, sector_of=sector_of, fund_q=fund_q,
-                             shares_latest=shares_latest, exchange=exchange, entity=entity)
+        sc, fl, extra = score_block(Pfull, block, master, bench_close=bench_close, sector_closes=sector_closes,
+                                    sector_code=sector_code, sector_of=sector_of, fund_q=fund_q,
+                                    shares_latest=shares_latest, exchange=exchange, entity=entity)
         parts.append(sc)
         for k, v in fl.items():
             flag_parts.setdefault(k, []).append(v)
+        if attribution:
+            mask = tradeable_panel(extra["adv"], extra["adv_vol"], extra["zero"])
+            for h in horizons:
+                for universe, m in (("all", None), ("tradeable", mask)):
+                    ic_add(ic_store, ("families", universe, "composite", h), sc, fwd[h], block, m)
+                    for fam_name, fam_panel in extra["fam"].items():
+                        ic_add(ic_store, ("families", universe, fam_name, h), fam_panel, fwd[h], block, m)
+                    if with_factors and h in factor_horizons:
+                        for f_name, f_panel in extra["pct"].items():
+                            ic_add(ic_store, ("factors", universe, f_name, h), f_panel, fwd[h], block, m)
+            port.extend(portfolio_rows(sc, mask, fwd, block))
+            if use_candidate:
+                cand, _ = S.composite_score(extra["fam"], extra["avail"], weights=C.SIGNAL_CANDIDATE_WEIGHTS)
+                candidate_parts.append(cand)
+                for h in horizons:
+                    ic_add(cmp_store, ("current", "tradeable", h), sc, fwd[h], block, mask)
+                    ic_add(cmp_store, ("candidate", "tradeable", h), cand, fwd[h], block, mask)
+                cand_port.extend(portfolio_rows(cand, mask, fwd, block))
         log.info("block %d/%d: %s .. %s (median %d scored names/date, rss %d MB)", i // BLOCK + 1,
                  (len(reb) + BLOCK - 1) // BLOCK, block[0].date(), block[-1].date(),
                  int(sc.notna().sum(axis=1).median()), rss_mb())
     score = pd.concat(parts).sort_index()
     flags = {k: pd.concat(v).sort_index() for k, v in flag_parts.items()}
 
-    fwd = {h: S.forward_return(Pfull["c"], h).reindex(reb) for h in horizons}
     dd20 = S.forward_max_drawdown(Pfull["c"], 20).reindex(reb) if 20 in horizons else None
     results = {str(h): evaluate(score, fwd, reb, h) for h in horizons}
 
@@ -306,6 +561,28 @@ def main(argv: list[str] | None = None) -> int:
         "limitations": LIMITATIONS,
         "weights": dict(C.SIGNAL_FAMILY_WEIGHTS),
     }
+    if attribution:
+        attrib = attribution_summary(ic_store)
+        payload["attribution"] = {"note": ATTRIBUTION_NOTE, "factor_horizons": list(factor_horizons), **attrib}
+        payload["portfolio"] = portfolio_summary(port, horizons)
+        payload["product"] = product_verdict(port, h=5 if 5 in horizons else horizons[0])
+        if use_candidate:
+            payload["method_comparison"] = method_comparison(
+                cmp_store, {"current": port, "candidate": cand_port},
+                {"current": dict(C.SIGNAL_FAMILY_WEIGHTS), "candidate": dict(C.SIGNAL_CANDIDATE_WEIGHTS)},
+                horizons, calibration=C.SIGNAL_CANDIDATE_NOTE if hasattr(C, "SIGNAL_CANDIDATE_NOTE") else None)
+        def _ic20(key: str) -> dict:
+            return ((attrib["families"].get(key, {}).get("horizons", {}).get("20", {})
+                     .get("tradeable", {})) or {})
+
+        log.info("attribution: composite IC(20, tradeable) all %s / 2020+ %s",
+                 (_ic20("composite").get("all") or {}).get("mean"),
+                 (_ic20("composite").get("post_2020") or {}).get("mean"))
+        log.info("attribution: families (tradeable, 20 sessions, all years) %s",
+                 {k: (v.get("horizons", {}).get("20", {}).get("tradeable", {}).get("all") or {}).get("mean")
+                  for k, v in attrib["families"].items() if k != "composite"})
+        log.info("portfolio: basket minus liquid universe at 20 sessions %s",
+                 (payload["portfolio"]["horizons"].get("20") or {}).get("excess", {}).get("all", {}).get("mean"))
     path = C.DATA / "signals" / "validation.json"
     changed = write_if_changed(path, payload)
     log.info("validation: %s | post-2020 IC(20) %s (t %s) | net spread %s | %s", payload["status"],

@@ -842,3 +842,159 @@ def test_end_to_end_snapshot_schema_idempotence_and_no_lookahead(tmp_path, monke
 def test_outputs_are_deterministic_and_documented():
     res_payload_keys = set(S.method_dict())
     assert {"family_weights", "class_thresholds", "warnings", "factors", "entity_weights"} <= res_payload_keys
+
+
+# ===================================================================================== backtest diagnostics
+# The walk-forward run is the only place that measures the score, so the pieces it now reports on (which family
+# carries the relationship, and what the *published* selection earned) are tested here as pure functions.
+from backend import signals_backtest as B
+
+
+def _panel(dates, cols, values):
+    return pd.DataFrame(values, index=pd.DatetimeIndex(dates), columns=cols)
+
+
+def test_the_tradeable_panel_is_the_published_gate_not_a_liquidity_opinion():
+    d = pd.DatetimeIndex(["2026-12-18"])
+    cols = ["BIG", "SMALL_VALUE", "THIN_VOLUME", "DEAD", "TIER_L4", "T3"]
+    adv = _panel(d, cols, [[60e9, 0.5e9, 5e9, 5e9, 1.0e9, 5e9]])
+    vol = _panel(d, cols, [[50_000, 50_000, 10_000, 50_000, 50_000, 50_000]])
+    zero = _panel(d, cols, [[0, 0, 0, C.SIGNAL_OPP_MAX_ZERO_DAYS, 0, 0]])
+    m = B.tradeable_panel(adv, vol, zero).loc[d[0]]
+    assert bool(m["BIG"]) and bool(m["T3"])          # 60 bn = L1, 5 bn = L3, both pass the gate
+    assert not m["SMALL_VALUE"]                      # below the 1 bn opportunity gate
+    assert not m["THIN_VOLUME"]                      # too few shares a day to fill an order
+    assert not m["DEAD"]                             # the gate needs *fewer* dead sessions, not "at most"
+    assert not m["TIER_L4"]                          # 1.0 bn is L4: a real trade, never an opportunity
+    assert not bool(m.isna().any())
+
+
+def test_ic_accumulates_across_blocks_instead_of_only_keeping_the_last_one():
+    cols = [f"S{i:02d}" for i in range(40)]
+    d = pd.DatetimeIndex(["2026-12-04", "2026-12-11", "2026-12-18"])
+    panel = _panel(d, cols, np.arange(120, dtype="float64").reshape(3, 40))
+    store: dict = {}
+    B.ic_add(store, ("families", "all", "composite", 5), panel, panel, d[:2])
+    B.ic_add(store, ("families", "all", "composite", 5), panel, panel, d[2:])
+    assert len(store[("families", "all", "composite", 5)]) == 3   # not 1: the last block must not replace the rest
+
+
+def test_a_group_with_too_few_names_is_not_measured_rather_than_guessed():
+    cols = [f"S{i}" for i in range(5)]
+    d = pd.DatetimeIndex(["2026-12-18"])
+    panel = _panel(d, cols, [[1.0, 2, 3, 4, 5]])
+    store: dict = {}
+    B.ic_add(store, ("k",), panel, panel, d)
+    assert ("k",) not in store
+
+
+def test_the_published_basket_is_measured_against_the_tradeable_universe():
+    d = pd.DatetimeIndex(["2021-01-08", "2021-01-15"])
+    cols = [f"S{i:02d}" for i in range(60)]
+    score = _panel(d, cols, np.tile(np.linspace(60.0, 100.0, 60), (2, 1)))  # every name clears the bullish line
+    fwd = score / 1000.0                       # higher score -> higher forward return, by construction
+    mask = pd.DataFrame(True, index=d, columns=cols)
+    rows = B.portfolio_rows(score, mask, {20: fwd}, d)
+    assert len(rows) == 2
+    assert all(r["n"] == 25 for r in rows)     # best 25 by score, and only those
+    s = B.portfolio_summary(rows, (20,))["horizons"]["20"]
+    assert s["mean_basket"] > s["mean_bench"] > 0
+    assert s["excess"]["all"]["mean"] > 0
+    # the era split is a *date* comparison: these two dates are after the split, so pre-2020 must be empty
+    assert s["excess"]["pre_2020"]["n"] == 0 and s["excess"]["pre_2020"]["mean"] is None
+    assert s["excess"]["post_2020"]["n"] == 2
+    assert s["hit_rate"] == 1.0
+    assert s["mean_mirror_excess"] < 0         # the worst 25 rank below the average name
+
+
+def test_a_basket_with_nothing_bullish_reports_no_number():
+    d = pd.DatetimeIndex(["2021-01-08"])
+    cols = [f"S{i:02d}" for i in range(40)]
+    score = _panel(d, cols, [np.full(40, 30.0)])       # nothing clears the bullish threshold
+    mask = pd.DataFrame(True, index=d, columns=cols)
+    rows = B.portfolio_rows(score, mask, {20: score / 100.0}, d)
+    assert rows[0]["n"] == 0
+    s = B.portfolio_summary(rows, (20,))["horizons"]["20"]
+    assert s["mean_basket"] is None and s["hit_rate"] is None
+
+
+def test_turnover_is_charged_before_the_excess_is_called_net():
+    d = pd.DatetimeIndex(["2021-01-08", "2021-01-15"])
+    cols = [f"S{i:02d}" for i in range(60)]
+    first = np.linspace(60.0, 100.0, 60)
+    second = first[::-1].copy()                 # a completely different basket next week
+    score = _panel(d, cols, [first, second])
+    fwd = pd.DataFrame([[0.01] * 60, [0.01] * 60], index=d, columns=cols)
+    mask = pd.DataFrame(True, index=d, columns=cols)
+    s = B.portfolio_summary(B.portfolio_rows(score, mask, {5: fwd}, d), (5,))["horizons"]["5"]
+    assert s["turnover"] == pytest.approx(1.0)                     # nothing carried over
+    rt = (C.SIGNAL_COST_BROKERAGE_BPS * 2 + C.SIGNAL_COST_SELL_TAX_BPS) / 10_000.0
+    assert s["net_excess_after_turnover"] == pytest.approx(s["excess"]["all"]["mean"] - rt, abs=1e-9)
+
+
+def test_stat_block_reports_null_rather_than_zero():
+    assert B.stat_block(pd.Series(dtype="float64"), 4) == {"mean": None, "n": 0, "t_stat_nw": None}
+    one = B.stat_block(pd.Series([0.05], index=pd.DatetimeIndex(["2026-12-18"])), 4)
+    assert one["n"] == 1 and one["mean"] == pytest.approx(0.05) and one["t_stat_nw"] is None
+
+
+def test_attribution_summary_splits_the_eras_and_labels_the_families():
+    old = pd.Series([0.02, 0.03], index=pd.DatetimeIndex(["2015-06-05", "2016-06-03"]))
+    new = pd.Series([-0.01, -0.02, -0.03], index=pd.DatetimeIndex(["2021-06-04", "2022-06-03", "2023-06-02"]))
+    store = {("families", "tradeable", "trend", 20): pd.concat([old, new]),
+             ("factors", "all", "mom_12_1", 20): pd.concat([old, new])}
+    out = B.attribution_summary(store)
+    fam = out["families"]["trend"]
+    assert fam["weight"] == pytest.approx(C.SIGNAL_FAMILY_WEIGHTS["trend"]) and fam["label"] == "Trend"
+    h = fam["horizons"]["20"]["tradeable"]
+    assert h["pre_2020"]["n"] == 2 and h["post_2020"]["n"] == 3
+    assert h["pre_2020"]["mean"] > 0 > h["post_2020"]["mean"]
+    assert h["all"]["n"] == 5
+    fac = out["factors"]["mom_12_1"]
+    assert fac["family"] == "momentum" and fac["weight"] == pytest.approx(S.FACTOR_BY_NAME["mom_12_1"].weight)
+    # a universe that was not measured stays empty rather than being filled with a zero
+    assert fac["horizons"]["20"]["tradeable"] == {}
+
+
+def test_method_comparison_reports_both_weight_sets_on_the_holdout():
+    d = pd.DatetimeIndex(["2021-01-08", "2021-01-15"])
+    cur = pd.Series([0.01, 0.02], index=d)
+    cand = pd.Series([0.03, 0.04], index=d)
+    cmp = B.method_comparison({("current", "tradeable", 20): cur, ("candidate", "tradeable", 20): cand},
+                              {"current": [], "candidate": []},
+                              {"current": dict(C.SIGNAL_FAMILY_WEIGHTS), "candidate": {"trend": 1.0}},
+                              (20,), calibration="calibrated on 2010-2019")
+    assert set(cmp["methods"]) == {"current", "candidate"}
+    assert cmp["methods"]["candidate"]["ic"]["20"]["tradeable"]["post_2020"]["mean"] == pytest.approx(0.035)
+    assert cmp["methods"]["candidate"]["weights"] == {"trend": 1.0}
+    assert "holdout" in cmp["judged_on"] and cmp["calibration"] == "calibrated on 2010-2019"
+
+
+def _port_rows(dates, basket, bench):
+    """Two dates of a fully turned-over basket, so the net number has a cost to pay."""
+    return [{"date": d, "basket": ["A", "B"] if i % 2 == 0 else ["C", "D"], "pool": 50, "n": 2,
+             "basket_5": b, "bench_5": m, "mirror": ["Z"], "mirror_5": m - 0.01}
+            for i, (d, b, m) in enumerate(zip(dates, basket, bench))]
+
+
+def test_the_product_bar_is_declared_before_the_window_it_is_judged_on():
+    v = B.product_verdict(_port_rows(pd.DatetimeIndex(["2021-01-08", "2021-01-15"]), [0.02, 0.03], [0.01, 0.01]), 5)
+    assert v["status"] == "declared - not yet judged"
+    assert v["judged_from"] == C.SIGNAL_PRODUCT_JUDGED_FROM
+    assert v["observed_in_sample"]["n_dates"] == 2
+    assert v["observed_in_sample"]["mean_excess"] == pytest.approx(0.015)
+    assert "judged" not in v
+    # the net number is charged the average turnover, so it can never be the gross one
+    assert v["observed_in_sample"]["mean_excess_net"] < v["observed_in_sample"]["mean_excess"]
+
+
+def test_the_product_bar_is_judged_only_once_the_forward_window_has_enough_dates():
+    start = pd.Timestamp(C.SIGNAL_PRODUCT_JUDGED_FROM)
+    few = pd.date_range(start, periods=10, freq="7D")
+    assert B.product_verdict(_port_rows(few, [0.02] * 10, [0.0] * 10), 5)["status"].startswith("declared")
+    many = pd.date_range(start, periods=60, freq="7D")
+    v = B.product_verdict(_port_rows(many, [0.02] * 60, [0.0] * 60), 5)
+    assert v["status"] == "judged" and v["judged"]["n_dates"] == 60
+    assert v["judged"]["passed"] is True and v["judged"]["t_stat_nw"] > 2
+    bad = B.product_verdict(_port_rows(many, [0.0] * 60, [0.02] * 60), 5)
+    assert bad["judged"]["passed"] is False and bad["judged"]["mean_excess_net"] < 0

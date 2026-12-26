@@ -2,7 +2,7 @@
 "use client";
 import { AlertTriangle, CheckCircle2, FlaskConical } from "lucide-react";
 import { useState } from "react";
-import { FAMILY_LABEL, FactorDoc, SignalMethod, SignalValidation, pct } from "@/lib/signals";
+import { Attribution, FAMILY_LABEL, FactorDoc, MethodComparison, Portfolio, ProductVerdict, SignalMethod, SignalValidation, pct } from "@/lib/signals";
 
 const WEIGHT_ORDER = ["trend", "momentum", "rel_strength", "flow", "value_quality", "risk"];
 
@@ -182,6 +182,11 @@ export default function SignalMethodology({ method, validation }: { method?: Sig
           </div>
         ) : null}
 
+        {validation?.product ? <ProductBar product={validation.product} /> : null}
+        {validation?.portfolio ? <ProductEvidence portfolio={validation.portfolio} /> : null}
+        {validation?.attribution ? <FamilyAttribution attribution={validation.attribution} weights={validation.weights} /> : null}
+        {validation?.method_comparison ? <MethodComparisonTable cmp={validation.method_comparison} /> : null}
+
         <button type="button" onClick={() => setOpen((v) => !v)} className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-blue-400 hover:text-blue-300">
           {open ? "Hide" : "Show"} every rule, warning code and limitation
         </button>
@@ -295,6 +300,215 @@ function GroupTable({ title, rows }: { title: string; rows: Record<string, { n_n
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+
+/**
+ * The rule the Opportunities tab publishes, measured against the same names with no score at all. This is the number a
+ * reader actually cares about, and it is a different question from the universe-wide IC in the badge above: the badge
+ * judges the score over every eligible name, this judges the selection over the names the site can publish.
+ */
+function ProductEvidence({ portfolio }: { portfolio: Portfolio }) {
+  const rows = Object.entries(portfolio.horizons);
+  if (!rows.length) return null;
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">What the published selection has earned</div>
+      <p className="mt-1 text-[11px] leading-snug text-slate-400">
+        Every week: the names that passed the liquidity gate, scored bullish or better, best 25 by score, equal weight —
+        against those same tradeable names held with no score at all. {portfolio.benchmark}. Measured, not claimed: it is
+        the rule this tab publishes, evaluated on the same walk-forward dates as everything else, and it inherits every
+        limitation below (survivorship bias above all).
+      </p>
+      <div className="mt-1.5 overflow-x-auto">
+        <table className="w-full text-[11px]">
+          <thead>
+            <tr className="text-[10px] uppercase tracking-wider text-slate-500">
+              <th className="py-0.5 text-left">Sessions</th>
+              <th className="text-right">Basket</th>
+              <th className="text-right">Tradeable universe</th>
+              <th className="text-right">Excess (t)</th>
+              <th className="text-right">2020→ excess (t)</th>
+              <th className="text-right">Hit rate</th>
+              <th className="text-right">Net of turnover</th>
+            </tr>
+          </thead>
+          <tbody className="text-slate-300">
+            {rows.map(([h, d]) => (
+              <tr key={h} className="border-t border-slate-800/70">
+                <td className="py-0.5 text-slate-400">{h}</td>
+                <td className="text-right tabular-nums">{pctOrDash(d.mean_basket)}</td>
+                <td className="text-right tabular-nums">{pctOrDash(d.mean_bench)}</td>
+                <td className={`text-right tabular-nums ${toneOf(d.excess.all.mean)}`}>
+                  {pctOrDash(d.excess.all.mean)} ({d.excess.all.t_stat_nw === null ? "–" : d.excess.all.t_stat_nw.toFixed(1)})
+                </td>
+                <td className={`text-right tabular-nums ${toneOf(d.excess.post_2020.mean)}`}>
+                  {pctOrDash(d.excess.post_2020.mean)} ({d.excess.post_2020.t_stat_nw === null ? "–" : d.excess.post_2020.t_stat_nw.toFixed(1)})
+                </td>
+                <td className="text-right tabular-nums">{d.hit_rate === null ? "–" : `${(d.hit_rate * 100).toFixed(0)}%`}</td>
+                <td className={`text-right tabular-nums ${toneOf(d.net_excess_after_turnover)}`}>{pctOrDash(d.net_excess_after_turnover)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-1 text-[10px] leading-snug text-slate-500">
+        Equal weight, no position sizing, rebalanced weekly, with a {portfolio.costs.round_trip_bps} bp round-trip cost
+        assumption applied to the average turnover. The file also carries the *worst* 25 tradeable names for the same
+        dates: if that were positive too, the ranking would not be doing the work.
+      </p>
+    </div>
+  );
+}
+
+/** Which family carried the relationship — on the names the site can publish, and on all eligible names separately. */
+function FamilyAttribution({ attribution, weights }: { attribution: Attribution; weights: Record<string, number> }) {
+  const order = ["trend", "momentum", "rel_strength", "flow", "value_quality", "risk"];
+  const entries = order.filter((k) => attribution.families[k]);
+  if (!entries.length) return null;
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Which part of the score carries it (tradeable names)</div>
+      <p className="mt-1 text-[11px] leading-snug text-slate-400">
+        Mean Spearman IC of each family&apos;s own 0–100 percentile against forward returns. Positive = a higher family
+        score preceded a higher return. A family with a weight but no measurable relationship is a cost, not a signal —
+        and this is where the file shows it instead of hiding it inside one composite number.
+      </p>
+      <div className="mt-1.5 overflow-x-auto">
+        <table className="w-full text-[11px]">
+          <thead>
+            <tr className="text-[10px] uppercase tracking-wider text-slate-500">
+              <th className="py-0.5 text-left">Family</th>
+              <th className="text-right">Weight</th>
+              <th className="text-right">IC 5</th>
+              <th className="text-right">IC 20</th>
+              <th className="text-right">IC 60</th>
+              <th className="text-right">IC 20, 2020→ (t)</th>
+            </tr>
+          </thead>
+          <tbody className="text-slate-300">
+            {entries.map((k) => {
+              const f = attribution.families[k];
+              const ic = (h: string) => f.horizons[h]?.tradeable.all.mean ?? null;
+              const post = f.horizons["20"]?.tradeable.post_2020 ?? null;
+              return (
+                <tr key={k} className="border-t border-slate-800/70">
+                  <td className="py-0.5 text-slate-400">{FAMILY_LABEL[k] ?? f.label}</td>
+                  <td className="text-right tabular-nums">{(f.weight ?? weights[k] ?? 0).toFixed(2)}</td>
+                  <td className={`text-right tabular-nums ${toneOf(ic("5"))}`}>{icText(ic("5"))}</td>
+                  <td className={`text-right tabular-nums ${toneOf(ic("20"))}`}>{icText(ic("20"))}</td>
+                  <td className={`text-right tabular-nums ${toneOf(ic("60"))}`}>{icText(ic("60"))}</td>
+                  <td className={`text-right tabular-nums ${toneOf(post?.mean)}`}>
+                    {icText(post?.mean)} ({post?.t_stat_nw === null || post?.t_stat_nw === undefined ? "–" : post.t_stat_nw.toFixed(1)})
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-1 text-[10px] leading-snug text-slate-500">{attribution.note}</p>
+    </div>
+  );
+}
+
+/** Current weights versus a weight set calibrated on the earlier era only — judged on the era it never saw. */
+function MethodComparisonTable({ cmp }: { cmp: MethodComparison }) {
+  const names = Object.keys(cmp.methods);
+  if (names.length < 2) return null;
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Would re-weighting the families have helped?</div>
+      <p className="mt-1 text-[11px] leading-snug text-slate-400">{cmp.note}</p>
+      <div className="mt-1.5 overflow-x-auto">
+        <table className="w-full text-[11px]">
+          <thead>
+            <tr className="text-[10px] uppercase tracking-wider text-slate-500">
+              <th className="py-0.5 text-left">Weights</th>
+              <th className="text-right">IC 20, 2020→ (t)</th>
+              <th className="text-right">Basket excess 5 (t)</th>
+              <th className="text-right">Basket excess 20 (t)</th>
+            </tr>
+          </thead>
+          <tbody className="text-slate-300">
+            {names.map((n) => {
+              const m = cmp.methods[n];
+              const ic20 = m.ic["20"]?.tradeable.post_2020 ?? null;
+              const ex = (h: string) => m.portfolio.horizons[h]?.excess.post_2020 ?? null;
+              return (
+                <tr key={n} className="border-t border-slate-800/70">
+                  <td className="py-0.5 text-slate-400">{n === "current" ? "Shipped weights" : "Calibrated weights"}</td>
+                  <td className={`text-right tabular-nums ${toneOf(ic20?.mean)}`}>
+                    {icText(ic20?.mean)} ({ic20?.t_stat_nw === null || ic20?.t_stat_nw === undefined ? "–" : ic20.t_stat_nw.toFixed(1)})
+                  </td>
+                  {(["5", "20"] as const).map((h) => (
+                    <td key={h} className={`text-right tabular-nums ${toneOf(ex(h)?.mean)}`}>
+                      {pctOrDash(ex(h)?.mean)} ({ex(h)?.t_stat_nw === null || ex(h)?.t_stat_nw === undefined ? "–" : ex(h)!.t_stat_nw!.toFixed(1)})
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-1 text-[10px] leading-snug text-slate-500">Judged on {cmp.judged_on}{cmp.calibration ? ` · ${cmp.calibration}` : ""}.</p>
+    </div>
+  );
+}
+
+function icText(v: number | null | undefined) {
+  return v === null || v === undefined || !Number.isFinite(v) ? "–" : v.toFixed(3);
+}
+
+function toneOf(v: number | null | undefined) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "text-slate-500";
+  return v > 0 ? "text-emerald-600 dark:text-emerald-400" : v < 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400";
+}
+
+
+/**
+ * A bar fixed before the window it is judged on. The observed history is shown next to it and labelled in-sample: it is
+ * the reason the bar exists, not evidence that it has been met.
+ */
+function ProductBar({ product }: { product: ProductVerdict }) {
+  const o = product.observed_in_sample;
+  const judged = product.judged;
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950 p-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">The bar for the published list</div>
+        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+          judged?.passed
+            ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
+            : "border-slate-600 bg-slate-900 text-slate-300"
+        }`}>{judged ? (judged.passed ? "Bar met" : "Bar not met") : product.status}</span>
+      </div>
+      <p className="mt-1 text-[11px] leading-snug text-slate-400">
+        {product.rule} vs {product.benchmark}. Passes only if the {product.horizon_sessions}-session excess over the
+        tradeable universe is positive after the assumed turnover cost with a Newey-West t above 2 — on dates from{" "}
+        {product.judged_from} onward. {product.declared}.
+      </p>
+      {judged ? (
+        <p className="mt-1 text-[11px] text-slate-300">
+          Judged on {judged.n_dates} dates since {product.judged_from}: {pctOrDash(judged.mean_excess_net)} net per{" "}
+          {product.horizon_sessions} sessions (t {judged.t_stat_nw.toFixed(1)}).
+        </p>
+      ) : (
+        <p className="mt-1 text-[11px] text-slate-500">
+          Not judged yet: there are no dates on or after {product.judged_from}. The in-sample history below is context,
+          not a pass.
+        </p>
+      )}
+      {o ? (
+        <p className="mt-1 text-[10px] leading-snug text-slate-500">
+          In sample ({o.n_dates} dates, all years): {pctOrDash(o.mean_excess)} gross, {pctOrDash(o.mean_excess_net)} net
+          of ~{o.turnover === null ? "–" : `${(o.turnover * 100).toFixed(0)}%`} weekly turnover, t {o.t_stat_nw === null ? "–" : o.t_stat_nw.toFixed(1)};{" "}
+          2020→ alone {pctOrDash(o.post_2020)}.
+        </p>
+      ) : null}
     </div>
   );
 }
