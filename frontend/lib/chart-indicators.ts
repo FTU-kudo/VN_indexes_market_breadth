@@ -32,7 +32,8 @@ export const INDICATOR_DEFS: IndicatorDef[] = [
   { key: "sma20", label: "SMA 20", color: "#f59e0b", group: "overlay", draw: true, parts: [{ label: "SMA 20", color: "#f59e0b" }] },
   { key: "sma50", label: "SMA 50", color: "#a855f7", group: "overlay", draw: true, parts: [{ label: "SMA 50", color: "#a855f7" }] },
   { key: "sma100", label: "SMA 100", color: "#ec4899", group: "overlay", draw: true, parts: [{ label: "SMA 100", color: "#ec4899" }] },
-  { key: "sma200", label: "SMA 200", color: "#ef4444", group: "overlay", draw: true, parts: [{ label: "SMA 200", color: "#ef4444" }] },
+  // Teal, width 2: red sat on top of the down-candles (also #f43f5e-ish) and the slow line needs to read as a reference.
+  { key: "sma200", label: "SMA 200", color: "#2dd4bf", group: "overlay", draw: true, parts: [{ label: "SMA 200", color: "#2dd4bf", width: 2 }] },
   { key: "ema9", label: "EMA 9", color: "#22d3ee", group: "overlay", draw: true, parts: [{ label: "EMA 9", color: "#22d3ee" }] },
   { key: "ema12", label: "EMA 12", color: "#10b981", group: "overlay", draw: true, parts: [{ label: "EMA 12", color: "#10b981" }] },
   { key: "ema20", label: "EMA 20", color: "#fbbf24", group: "overlay", draw: true, parts: [{ label: "EMA 20", color: "#fbbf24" }] },
@@ -219,10 +220,12 @@ export function formatIndicatorValue(v: number | null, format: ValueFormat = "pr
   }
 }
 
-/** Indicator keys that start enabled (same defaults the chart used before: SMA 20 + SMA 50). */
+/** The overlays a fresh chart starts with: SMA 20 + SMA 50 (short/medium) and SMA 200 (the long-term reference). */
+export const DEFAULT_ENABLED_KEYS = ["sma20", "sma50", "sma200"] as const;
+
 export function defaultActiveIndicators(): Record<string, boolean> {
   const out: Record<string, boolean> = {};
-  for (const def of INDICATOR_DEFS) out[def.key] = def.key === "sma20" || def.key === "sma50";
+  for (const def of INDICATOR_DEFS) out[def.key] = (DEFAULT_ENABLED_KEYS as readonly string[]).includes(def.key);
   return out;
 }
 

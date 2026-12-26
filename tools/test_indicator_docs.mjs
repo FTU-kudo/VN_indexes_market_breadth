@@ -292,7 +292,7 @@ console.log("✓ classifications: thresholds, tones and neutral vocabulary verif
 
 // ============================================ 5. cards can be built from data
 const defaults = defaultActiveIndicators();
-ok(Object.values(defaults).filter(Boolean).length === 2, "two indicators enabled by default");
+ok(Object.values(defaults).filter(Boolean).length === 3, "three indicators enabled by default (SMA 20/50/200)");
 for (const key of chartKeys) {
   const def = INDICATOR_DEFS.find((d) => d.key === key);
   const doc = DOC_BY_KEY[key];
