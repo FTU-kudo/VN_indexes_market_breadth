@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import Sparkline from "@/components/Sparkline";
 import SignalDrawer from "@/components/signals/SignalDrawer";
-import SignalMethodology from "@/components/signals/SignalMethodology";
+import MethodLink from "@/components/signals/MethodLink";
 import TrackRecord from "@/components/signals/TrackRecord";
 import { Loading, Page } from "@/components/Ui";
 import { useJSON } from "@/lib/data";
@@ -209,8 +209,8 @@ export default function SignalsPage() {
           tone={regime.state === "risk-on" ? "emerald" : regime.state === "risk-off" ? "rose" : "amber"}
           title={`Breadth composite ${regime.breadth_composite ?? "–"} · VNINDEX ${regime.vnindex_vs_sma200 ?? "–"}% vs its 200-day average`}
         />
-        <a
-          href="#methodology"
+        <Link
+          href="/method"
           title={validation.data?.status_note ?? "No validation run yet"}
           className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-bold ${
             validated
@@ -219,7 +219,7 @@ export default function SignalsPage() {
         >
           {validated ? <ShieldCheck className="h-3.5 w-3.5" aria-hidden /> : <FlaskConical className="h-3.5 w-3.5" aria-hidden />}
           {validated ? "Walk-forward validated" : "Experimental – not validated"}
-        </a>
+        </Link>
         <Badge label="Coverage" value={`${coverage?.eligible ?? rows.length} of ${coverage?.total ?? rows.length} scored`} tone="slate" />
         <Badge label="Method" value={`v${method.version}`} tone="slate" />
         <a
@@ -517,7 +517,8 @@ export default function SignalsPage() {
       {/* Sector heatmap */}
       <SectorHeat summary={summary.data} />
 
-      <SignalMethodology method={method} validation={validation.data} />
+      {/* The evidence file lives on its own tab (/method): this card keeps the verdict next to the numbers it qualifies. */}
+      <MethodLink validation={validation.data} />
 
       <p className="pb-6 text-center text-[10px] text-slate-500">
         Signal Analysis is descriptive market statistics produced from stored daily prices and filings. It is not

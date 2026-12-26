@@ -1,6 +1,6 @@
 // frontend/components/Nav.tsx
 "use client";
-import { Activity, BarChart3, CandlestickChart, Database, FileSpreadsheet, LayoutDashboard, Menu, Scale, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { Activity, BarChart3, BookOpen, CandlestickChart, Database, FileSpreadsheet, LayoutDashboard, Menu, Scale, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
@@ -28,6 +28,7 @@ const ITEMS: NavItem[] = [
   { href: "/stock/VIC?view=fundamental", label: "Fundamentals", short: "Fundamentals", icon: FileSpreadsheet, match: (p, f) => p.startsWith("/stock") && f, iconCls: "text-amber-600 dark:text-amber-400", hoverCls: "hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/50 dark:hover:text-amber-300" },
   { href: "/screener", label: "Screener", short: "Screener", icon: SlidersHorizontal, match: (p) => p.startsWith("/screener"), iconCls: "text-cyan-600 dark:text-cyan-400", hoverCls: "hover:bg-cyan-50 hover:text-cyan-700 dark:hover:bg-cyan-950/50 dark:hover:text-cyan-300" },
   { href: "/signals", label: "Signals", short: "Signals", icon: Sparkles, match: (p) => p.startsWith("/signals"), iconCls: "text-fuchsia-600 dark:text-fuchsia-400", hoverCls: "hover:bg-fuchsia-50 hover:text-fuchsia-700 dark:hover:bg-fuchsia-950/50 dark:hover:text-fuchsia-300", title: "Opportunity signals, risk warnings and how well they have been validated" },
+  { href: "/method", label: "Method & evidence", short: "Method", icon: BookOpen, match: (p) => p.startsWith("/method"), iconCls: "text-sky-600 dark:text-sky-400", hoverCls: "hover:bg-sky-50 hover:text-sky-700 dark:hover:bg-sky-950/50 dark:hover:text-sky-300", title: "How the signals are built: weights, factors, walk-forward validation and what the published list has earned" },
   { href: "/stock/VIC", label: "Stock analysis", short: "Stock", icon: CandlestickChart, match: (p, f) => p.startsWith("/stock") && !f, iconCls: "text-rose-600 dark:text-rose-400", hoverCls: "hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/50 dark:hover:text-rose-300" },
   { href: "/monitor", label: "Data monitor", short: "Monitor", icon: Database, match: (p) => p.startsWith("/monitor"), iconCls: "text-indigo-600 dark:text-indigo-400", hoverCls: "hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-950/50 dark:hover:text-indigo-300", title: "Real-time pipeline & feed health" },
 ];
@@ -47,7 +48,7 @@ function NavInner() {
   return (
     <header className="sticky top-0 z-50 border-b border-slate-800/80 bg-slate-900/95 shadow-sm backdrop-blur-md">
       <div className="flex h-14 w-full flex-nowrap items-center justify-between gap-3 whitespace-nowrap px-4">
-        {/* Left: Brand + 7 Color-Coded Nav Tabs */}
+        {/* Left: brand + the colour-coded tabs (10; the bar scrolls rather than wraps) */}
         <div className="flex min-w-0 items-center gap-3">
           <Link href="/" className="flex shrink-0 items-center gap-2">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 text-white shadow-md shadow-blue-500/30">
