@@ -461,9 +461,9 @@ timestamps, so the output never depends on when the job ran.
 ## 12. Wiring
 
 `daily_update.yml`: collect → indicators → breadth → valuation → signals → track record → commit. `fundamentals.yml` re-runs signals
-after it updates statements, so a new quarter is reflected the same day. Both JSON files are read by two pages: `/signals` (today's list, the track record, and a compact verdict card) and
-`/method` (the method statement, the walk-forward check, the attribution, the published-list result, the product bar and the
-per-factor IC table). The split exists because one tab had grown to eleven screens; the verdict card on `/signals` carries
+after it updates statements, so a new quarter is reflected the same day. Both JSON files are read by three pages: `/signals` (today's list plus a compact verdict card and a track-record counts
+card), `/method` (the method statement, the walk-forward check, the attribution, the published-list result, the product bar
+and the per-factor IC table) and `/track-record` (the audit trail of the published picks, docs/TRACKER.md). The split exists because one tab had grown to eleven screens; the verdict card on `/signals` carries
 the badge and the two headline numbers so the list can never be read without its evidence one click away.
 
 The signals step is **fail-soft**: it is

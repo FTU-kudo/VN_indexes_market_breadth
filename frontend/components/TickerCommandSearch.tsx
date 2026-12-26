@@ -12,6 +12,7 @@ const PAGES = [
   { label: "Market breadth", href: "/breadth", hint: "advance/decline & internals" },
   { label: "Valuation", href: "/valuation", hint: "P/E and P/B" },
   { label: "Screener", href: "/screener", hint: "filter every stock" },
+  { label: "Track record", href: "/track-record", hint: "what the lists published, measured" },
   { label: "Method & evidence", href: "/method", hint: "weights, validation, factor IC" },
   { label: "Data monitor", href: "/monitor", hint: "pipeline health" },
 ];

@@ -46,7 +46,7 @@ Verified from real browser captures of the three endpoints: JSON shapes (`{succe
 | `data/breadth/<GROUP>.json`, `index.json` | full daily breadth history for MARKET, HOSE, HNX, UPCOM and every index with constituents |
 | `data/signals/{snapshot,summary,changes,score_history}.json` | Signal Analysis: one row per stock per day (score, class, confidence, setups, warnings, drivers), the aggregate counts, the day's changes, 120 sessions of scores for the sparklines |
 | `data/signals/validation.json` | walk-forward check of those scores (IC by era, deciles, costs, warning outcomes), the family/factor attribution, the published-list result and the product bar — read by the Signals tab (verdict card) and the Method & evidence tab |
-| `data/tracker/journal/<as_of>.json`, `data/tracker/{picks,outcomes}.json` | track record: the lists as published (frozen entry price and benchmark level, write-once), the outcome of every pick at 5/20/60/250 sessions, and the aggregates. Read by the Track record card on the Signals tab; see docs/TRACKER.md |
+| `data/tracker/journal/<as_of>.json`, `data/tracker/{picks,outcomes,episodes}.json` | track record: the lists as published (frozen entry price and benchmark level, write-once), the outcome of every pick at 5/20/60/250 sessions, the aggregates and the positions. Read by the `/track-record` tab and the counts card on `/signals`; see docs/TRACKER.md |
 | `data/monitor/status.json`, `validation.json` | last data change, latest session, counts, failures, integrity results |
 
 ### Deliberate deviations from the brief
@@ -101,9 +101,9 @@ The short version:
   the snapshot it comes from is overwritten tomorrow and an adjustment can rewrite the price history. Every run then
   re-measures the older picks at 5/20/60/250 **VNINDEX sessions**: excess vs the index, net of costs, worst close in the
   window, with `pending` / `ok` / `no_bar` / `stale` counted separately and `insufficient` under 30 evaluated picks.
-  This is an audit trail of what was published, not the backtest above (different question, different numbers). The
-  Signals tab renders it as a **Track record** card (horizon switcher, one row per class, and the tracked stocks with
-  their entry price, live mark and per-horizon excess). The table opens as **positions** — one row per stock per
+  This is an audit trail of what was published, not the backtest above (different question, different numbers). It has
+  its own tab, **`/track-record`** (horizon switcher, one row per class, and the tracked stocks with their entry price,
+  live mark and per-horizon excess); the Signals tab keeps a counts card with the `N of 4 columns readable` badge. The table opens as **positions** — one row per stock per
   continuous spell on the list, so a name that stays for three weeks is one row, not fifteen, and a re-pick after it
   leaves opens a numbered new position — with an *Every pick* switch for the name-days the aggregates use.
 - **Known biases**, repeated in the UI: survivorship (only symbols listed today exist), assumed filing dates, approximate
