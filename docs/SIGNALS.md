@@ -340,7 +340,7 @@ mean-reversion conditions, not selling signals, and the UI does not pretend othe
 
 The §9.4 number is correct and it is also not the product: the site never publishes from the untradeable tail, yet the
 universe-wide IC is dominated by it. Every run therefore writes three more measurements from the same panels and the same
-dates — `validation.json["attribution"]`, `["portfolio"]`, `["product"]` — and the methodology card renders them.
+dates — `validation.json["attribution"]`, `["portfolio"]`, `["product"]` — and the /method tab renders them.
 
 **Attribution** — Spearman IC of each family's own 0–100 percentile, 2010-01-08 → 2026-12-22, 876 weekly dates.
 
@@ -461,7 +461,12 @@ timestamps, so the output never depends on when the job ran.
 ## 12. Wiring
 
 `daily_update.yml`: collect → indicators → breadth → valuation → signals → track record → commit. `fundamentals.yml` re-runs signals
-after it updates statements, so a new quarter is reflected the same day. The signals step is **fail-soft**: it is
+after it updates statements, so a new quarter is reflected the same day. Both JSON files are read by two pages: `/signals` (today's list, the track record, and a compact verdict card) and
+`/method` (the method statement, the walk-forward check, the attribution, the published-list result, the product bar and the
+per-factor IC table). The split exists because one tab had grown to eleven screens; the verdict card on `/signals` carries
+the badge and the two headline numbers so the list can never be read without its evidence one click away.
+
+The signals step is **fail-soft**: it is
 wrapped so a failure leaves the previous JSON in place and the workflow reports a warning instead of failing the data
 run (the site keeps working on yesterday's snapshot).
 

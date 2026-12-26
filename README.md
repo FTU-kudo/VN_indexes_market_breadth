@@ -45,7 +45,7 @@ Verified from real browser captures of the three endpoints: JSON shapes (`{succe
 | `data/indicators/indexes/<CODE>.json` | last 500 bars of every indicator per index |
 | `data/breadth/<GROUP>.json`, `index.json` | full daily breadth history for MARKET, HOSE, HNX, UPCOM and every index with constituents |
 | `data/signals/{snapshot,summary,changes,score_history}.json` | Signal Analysis: one row per stock per day (score, class, confidence, setups, warnings, drivers), the aggregate counts, the day's changes, 120 sessions of scores for the sparklines |
-| `data/signals/validation.json` | walk-forward check of those scores (IC by era, deciles, costs, warning outcomes) and the `validated` / `experimental` verdict shown on the page |
+| `data/signals/validation.json` | walk-forward check of those scores (IC by era, deciles, costs, warning outcomes), the family/factor attribution, the published-list result and the product bar — read by the Signals tab (verdict card) and the Method & evidence tab |
 | `data/tracker/journal/<as_of>.json`, `data/tracker/{picks,outcomes}.json` | track record: the lists as published (frozen entry price and benchmark level, write-once), the outcome of every pick at 5/20/60/250 sessions, and the aggregates. Read by the Track record card on the Signals tab; see docs/TRACKER.md |
 | `data/monitor/status.json`, `validation.json` | last data change, latest session, counts, failures, integrity results |
 
@@ -65,9 +65,12 @@ Verified from real browser captures of the three endpoints: JSON shapes (`{succe
 - **Survivorship bias:** the API only lists current stocks and current constituents, so every group uses *current* membership for all history and excludes delisted names. This is stamped in each breadth file (`membership_basis`) and shown on the Breadth page. `constituents_history.json` begins recording real changes from the first run onward.
 - **Composite score (0–100)** = weighted mean of five components, renormalised over those available: MA (mean % above MA20/50/200) 0.35, A/D (10-day mean of adv/(adv+dec)) 0.20, highs/lows (10-day 50d-high share) 0.15, % MACD bullish 0.15, % RSI>50 0.15. Weights live in `config.py` or `python -m backend.calculate_breadth --weights ma=0.4,ad=0.2,hl=0.1,macd=0.15,rsi=0.15`. It is a descriptive heuristic; its predictive value has **not** been tested.
 
-## Signal methodology (Signal Analysis tab)
+## Signal methodology (Signals tab + the Method & evidence tab)
 Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the repo and the open owner questions are in
-[docs/SIGNALS_SCAN_REPORT.md](docs/SIGNALS_SCAN_REPORT.md). The short version:
+[docs/SIGNALS_SCAN_REPORT.md](docs/SIGNALS_SCAN_REPORT.md). The evidence has its own tab: **`/method`** carries the whole
+method statement, the walk-forward check, the family and factor attribution, what the published list has earned and the bar
+it is judged against; the Signals tab keeps today's list plus a compact verdict card that links there (`MethodLink.tsx`).
+The short version:
 
 - **Universe** 1,516 HOSE/HNX/UPCOM equities; a stock needs 60 sessions for any signal and 120 for a full score. Halted
   (no bar in 5 sessions) and untradeable (ADV20 < 0.1 bn VND) names are capped at Neutral and keep a row, so nothing is
@@ -90,8 +93,9 @@ Full method statement: **[docs/SIGNALS.md](docs/SIGNALS.md)**; the audit of the 
   not moved afterwards. The same file now also carries the **attribution** (IC of every family and factor, on all names
   and on the tradeable names the site can publish), the **product** (the published selection — tradeable, bullish or
   better, best 25, equal weight — against the tradeable universe with no score, net of turnover) and a **product bar
-  declared before the window it is judged on** (from 2027-01-01). All of it is rendered on the methodology card; the
-  measurement is the upgrade, and nothing was re-weighted on the window that produced the numbers.
+  declared before the window it is judged on** (from 2027-01-01). All of it is rendered on the **Method & evidence** tab
+  (`/method`), with the per-factor IC table underneath; the measurement is the upgrade, and nothing was re-weighted on the
+  window that produced the numbers.
 - **Track record** `python -m backend.calculate_tracker` freezes the lists the signals step just published (entry price,
   benchmark level, tier, gate reason, cost, warning codes) into `data/tracker/journal/<as_of>.json` — write-once, because
   the snapshot it comes from is overwritten tomorrow and an adjustment can rewrite the price history. Every run then
